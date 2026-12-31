@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ebook-reader-v2';
+const CACHE_NAME = 'ebook-reader-v3';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -14,53 +14,56 @@ const ASSETS_TO_CACHE = [
 // 安裝 Service Worker 並快取核心套件與頁面
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(ASSETS_TO_CACHE);
-    }).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS_TO_CACHE))
+      .then(() => self.skipWaiting())
   );
 });
 
-// 啟用新的 Service Worker 並清除舊快取
+// 啟用新的 Service Worker 並清除舊快取 (v2)
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
-        keys.map((key) => {
-          if (key !== CACHE_NAME) {
-            return caches.delete(key);
-          }
-        })
-      );
-    }).then(() => self.clients.claim())
+    caches.keys().then((keys) =>
+      Promise.all(keys.map((key) => (key !== CACHE_NAME ? caches.delete(key) : null)))
+    ).then(() => self.clients.claim())
   );
 });
 
-// 攔截網路請求：優先回傳快取（離線支援），若無快取才從網路抓取
+// 攔截請求
 self.addEventListener('fetch', (event) => {
-  // 不攔截 API 請求（如 Google Drive 或 GSI 授權）
-  if (event.request.url.includes('googleapis.com') || event.request.url.includes('accounts.google.com')) {
+  const url = event.request.url;
+
+  // 不攔截 Google API 與授權請求
+  if (url.includes('googleapis.com') || url.includes('accounts.google.com')) {
     return;
   }
 
+  // 主頁 HTML 使用 Network-First，確保 GitHub 更新後能立刻生效
+  if (event.request.mode === 'navigate' || url.endsWith('/index.html')) {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(event.request).then((r) => r || caches.match('./index.html')))
+    );
+    return;
+  }
+
+  // 靜態資源使用 Cache-First
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        return cachedResponse;
-      }
+      if (cachedResponse) return cachedResponse;
       return fetch(event.request).then((networkResponse) => {
         if (event.request.method === 'GET' && networkResponse.status === 200) {
-          const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseToCache);
-          });
+          const clone = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
         return networkResponse;
       });
-    }).catch(() => {
-      // 離線且無快取時回傳主頁 fallback
-      if (event.request.mode === 'navigate') {
-        return caches.match('./index.html');
-      }
     })
   );
 });
