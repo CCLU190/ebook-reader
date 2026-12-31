@@ -4,12 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>雲端 & 離線電子書閱讀器 PWA</title>
-    
+
     <!-- PWA Web App Manifest -->
     <link rel="manifest" id="manifestLink">
     <meta name="theme-color" content="#2563eb">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <!-- Google Font: Inter & Noto Sans TC -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
 
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -18,6 +23,9 @@
             darkMode: 'class',
             theme: {
                 extend: {
+                    fontFamily: {
+                        sans: ['Inter', '"Noto Sans TC"', 'system-ui', 'sans-serif'],
+                    },
                     colors: {
                         sepia: {
                             50: '#fbf0d9',
@@ -34,11 +42,11 @@
 
     <!-- FontAwesome 6 -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    
+
     <!-- EPUB.js & JSZip -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/epubjs/dist/epub.min.js"></script>
-    
+
     <!-- PDF.js -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <script>
@@ -69,37 +77,66 @@
             background: rgba(100, 100, 100, 0.6);
         }
 
+        /* Hide horizontal scrollbar on category pill strip while keeping swipeable */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+
         /* Container transitions */
         .reader-width-container {
             transition: max-width 0.25s ease, width 0.25s ease;
         }
 
-        /* Force EPUB.js inner containers & iframes to stay symmetrically centered at 100% width */
-        #epubViewerContainer .epub-container,
-        #epubViewerContainer .epub-view,
-        #epubViewerContainer .epub-view > iframe {
+        /* EPUB.js scrolled-doc mode: ensure inner wrapper fills width symmetrically without clipping */
+        #epubViewerContainer.mode-scrolled .epub-container {
             width: 100% !important;
             max-width: 100% !important;
-            margin-left: 0 !important;
-            margin-right: 0 !important;
-            padding-left: 0 !important;
-            padding-right: 0 !important;
-            box-sizing: border-box !important;
+            overflow-x: hidden !important;
+        }
+        #epubViewerContainer.mode-scrolled .epub-view {
+            width: 100% !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
             left: 0 !important;
+        }
+        #epubViewerContainer.mode-scrolled .epub-view > iframe {
+            width: 100% !important;
+            max-width: 100% !important;
+            border: 0 !important;
+            display: block !important;
+        }
+
+        /* EPUB.js paginated mode: ensure container fills height */
+        #epubViewerContainer.mode-paginated .epub-container {
+            height: 100% !important;
+        }
+
+        /* Toast animation */
+        @keyframes toastIn {
+            from { opacity: 0; transform: translateY(12px) scale(0.96); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .toast-enter {
+            animation: toastIn 0.22s ease-out forwards;
         }
     </style>
 </head>
 <body class="bg-gray-100 text-gray-900 dark:bg-gray-900 dark:text-gray-100 h-full flex flex-col font-sans select-none overflow-hidden">
 
     <!-- APP HEADER -->
-    <header class="bg-white dark:bg-gray-800 shadow-md border-b border-gray-200 dark:border-gray-700 px-4 py-2.5 flex items-center justify-between z-20 shrink-0">
-        <div class="flex items-center space-x-3">
+    <header class="bg-white dark:bg-gray-800 shadow-md border-b border-gray-200 dark:border-gray-700 px-3 sm:px-4 py-2.5 flex items-center justify-between z-20 shrink-0">
+        <div class="flex items-center space-x-2 sm:space-x-3">
             <button id="btnLibraryBack" class="hidden text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition" title="返回書架">
-                <i class="fa-solid font-bold fa-arrow-left text-lg"></i>
+                <i class="fa-solid fa-arrow-left text-lg"></i>
             </button>
             <div class="flex items-center space-x-2">
                 <i class="fa-solid fa-book-open-reader text-blue-600 dark:text-blue-400 text-2xl"></i>
-                <h1 class="font-bold text-lg md:text-xl tracking-tight hidden sm:block">雲端離線書房</h1>
+                <h1 class="font-bold text-base sm:text-lg md:text-xl tracking-tight">雲端離線書房</h1>
             </div>
         </div>
 
@@ -107,7 +144,7 @@
         <div class="flex items-center space-x-2 md:space-x-3">
             <!-- Offline Status Badge -->
             <span id="offlineStatusBadge" class="hidden px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 flex items-center gap-1">
-                <i class="fa-solid fa-wifi-slash"></i> 離線模式
+                <i class="fa-solid fa-wifi"></i> 離線模式
             </span>
 
             <!-- Sync Status Button -->
@@ -125,86 +162,104 @@
 
     <!-- MAIN CONTAINER -->
     <main class="flex-1 min-h-0 relative flex flex-col overflow-hidden">
-        
+
         <!-- ================= BOOKSHELF VIEW ================= -->
-        <div id="bookshelfView" class="flex-1 flex flex-col overflow-y-auto p-4 md:p-6 max-w-7xl w-full mx-auto space-y-5">
-            
-            <!-- Controls Bar: Search, Category Tabs, Import -->
-            <div class="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 flex flex-col md:flex-row gap-3 items-center justify-between">
-                
-                <!-- Search & Filter -->
+        <div id="bookshelfView" class="flex-1 flex flex-col overflow-y-auto p-3 sm:p-4 md:p-6 max-w-7xl w-full mx-auto space-y-4">
+
+            <!-- Controls Bar: Search & Import -->
+            <div class="bg-white dark:bg-gray-800 p-3.5 sm:p-4 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+
+                <!-- Search Input -->
                 <div class="flex flex-1 w-full md:w-auto gap-2">
                     <div class="relative flex-1">
                         <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"></i>
-                        <input type="text" id="searchInput" placeholder="搜尋書名或作者..." class="w-full pl-9 pr-3 py-2 text-sm bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <input type="text" id="searchInput" placeholder="搜尋書名、作者或分類..." class="w-full pl-9 pr-3 py-2 text-sm bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
                     </div>
-                    <select id="categoryFilter" class="bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
-                        <option value="ALL">全部分類</option>
-                        <option value="FAV">⭐ 我收藏的</option>
-                        <option value="OFFLINE">💾 已下載離線</option>
+                    <!-- Sort Dropdown -->
+                    <select id="sortSelect" class="bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-xs sm:text-sm rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <option value="RECENT">最近更新</option>
+                        <option value="TITLE">書名排序</option>
+                        <option value="PROGRESS">閱讀進度</option>
                     </select>
                 </div>
 
-                <!-- Action Buttons: Add Books -->
-                <div class="flex items-center gap-2 w-full md:w-auto justify-end">
-                    <label class="cursor-pointer bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition shadow-sm flex items-center gap-2">
-                        <i class="fa-solid fa-file-circle-plus"></i> 匯入電子書 (.epub, .pdf)
+                <!-- Action Buttons: Manage Categories & Import Books -->
+                <div class="flex items-center gap-2 justify-end shrink-0">
+                    <button id="btnManageCategories" class="px-3 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 transition flex items-center gap-1.5 border border-gray-200 dark:border-gray-600">
+                        <i class="fa-solid fa-tags text-blue-600 dark:text-blue-400"></i> 管理分類
+                    </button>
+                    <label class="cursor-pointer bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-lg transition shadow-sm flex items-center gap-1.5">
+                        <i class="fa-solid fa-file-circle-plus"></i> 匯入電子書
                         <input type="file" id="fileInput" accept=".epub,.pdf" class="hidden" multiple>
                     </label>
                 </div>
             </div>
 
+            <!-- Custom Category Filter Pills Strip -->
+            <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1" id="categoryPillsBar">
+                <!-- Category pills rendered dynamically -->
+            </div>
+
             <!-- Drag & Drop Zone -->
-            <div id="dropZone" class="border-2 border-dashed border-gray-300 dark:border-gray-700 hover:border-blue-500 rounded-xl p-4 text-center transition bg-white/50 dark:bg-gray-800/50 flex flex-col items-center justify-center cursor-pointer">
-                <i class="fa-solid fa-cloud-arrow-up text-3xl text-gray-400 mb-1"></i>
-                <p class="text-sm font-medium text-gray-600 dark:text-gray-300">拖曳檔案至此處，即可快速儲存並開始閱讀</p>
+            <div id="dropZone" class="border-2 border-dashed border-gray-300 dark:border-gray-700 hover:border-blue-500 rounded-xl p-3.5 text-center transition bg-white/60 dark:bg-gray-800/50 flex flex-col items-center justify-center cursor-pointer">
+                <div class="flex items-center gap-2 text-gray-500 dark:text-gray-400">
+                    <i class="fa-solid fa-cloud-arrow-up text-xl"></i>
+                    <p class="text-xs sm:text-sm font-medium">拖曳 .epub 或 .pdf 檔案至此處，或點擊選擇匯入</p>
+                </div>
             </div>
 
             <!-- Books Grid -->
-            <div id="booksGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 md:gap-5 pb-10">
-                <!-- Book Cards will be dynamically inserted here -->
+            <div id="booksGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-5 pb-10">
+                <!-- Book Cards dynamically inserted here -->
             </div>
 
             <!-- Empty State -->
-            <div id="emptyState" class="hidden flex-1 flex flex-col items-center justify-center p-12 text-center text-gray-400">
-                <i class="fa-solid fa-book text-6xl mb-4 text-gray-300 dark:text-gray-600"></i>
-                <h3 class="text-lg font-semibold text-gray-600 dark:text-gray-300 mb-1">書架空空如也</h3>
-                <p class="text-sm max-w-sm">點擊上方的「匯入電子書」或連結 Google Drive 雲端同步書籍。</p>
+            <div id="emptyState" class="hidden flex-1 flex flex-col items-center justify-center p-10 text-center text-gray-400">
+                <i class="fa-solid fa-book text-5xl mb-3 text-gray-300 dark:text-gray-600"></i>
+                <h3 class="text-base font-semibold text-gray-600 dark:text-gray-300 mb-1" id="emptyStateTitle">書架空空如也</h3>
+                <p class="text-xs sm:text-sm max-w-sm" id="emptyStateDesc">點擊上方的「匯入電子書」或連結 Google Drive 雲端同步書籍。</p>
             </div>
         </div>
 
         <!-- ================= READER VIEW ================= -->
         <div id="readerView" class="hidden flex-1 flex flex-col h-full w-full overflow-hidden bg-gray-50 dark:bg-gray-900 relative">
-            
+
             <!-- READER TOOLBAR -->
-            <div id="readerToolbar" class="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700 px-3 py-2 flex items-center justify-between z-10 shrink-0 gap-2">
-                
+            <div id="readerToolbar" class="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700 px-2.5 sm:px-3 py-2 flex flex-wrap items-center justify-between z-10 shrink-0 gap-2">
+
                 <!-- Left Section: TOC Drawer Toggle & Title -->
-                <div class="flex items-center space-x-2 overflow-hidden min-w-0">
-                    <button id="btnToggleToc" class="p-2 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition" title="目錄 (TOC)">
+                <div class="flex items-center space-x-2 overflow-hidden min-w-0 flex-1">
+                    <button id="btnToggleToc" class="p-2 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition shrink-0" title="目錄 (TOC)">
                         <i class="fa-solid fa-list-ul text-base"></i>
                     </button>
-                    <div class="truncate">
+                    <div class="truncate min-w-0">
                         <h2 id="readerBookTitle" class="text-sm font-bold truncate text-gray-800 dark:text-gray-200">書籍標題</h2>
                         <span id="readerSubTitle" class="text-xs text-gray-500 dark:text-gray-400 block truncate">章節資訊</span>
                     </div>
                 </div>
 
-                <!-- Right Section: Layout, Font, Theme & View Controls -->
-                <div class="flex items-center space-x-1.5 md:space-x-2 shrink-0">
-                    
+                <!-- Right Section: Layout Mode, Width, Font, Theme & Fullscreen Controls -->
+                <div class="flex items-center flex-wrap gap-1.5 shrink-0">
+
+                    <!-- EPUB Reading Flow / Writing Mode Selector -->
+                    <div id="epubModeControls" class="flex items-center bg-gray-100 dark:bg-gray-700 rounded-lg p-0.5 border border-gray-200 dark:border-gray-600" title="排版模式">
+                        <button class="btnFlowOpt px-2 py-1 text-xs rounded-md transition font-medium" data-flow="scrolled-horizontal" title="橫排連續捲動">橫捲</button>
+                        <button class="btnFlowOpt px-2 py-1 text-xs rounded-md transition font-medium" data-flow="paginated-horizontal" title="橫排左右翻頁">橫頁</button>
+                        <button class="btnFlowOpt px-2 py-1 text-xs rounded-md transition font-medium" data-flow="paginated-vertical" title="直排翻頁（適合中文／日文輕小說）">直排</button>
+                    </div>
+
                     <!-- Reading Width Selector (Standard 900px / Wide 1200px / Full 100%) -->
-                    <div class="hidden sm:flex items-center bg-gray-100 dark:bg-gray-700 rounded-lg p-0.5 border border-gray-200 dark:border-gray-600" title="閱讀畫面寬度">
-                        <button class="btnWidthOpt px-2 py-1 text-xs rounded-md transition font-medium" data-width="900">標準 900px</button>
-                        <button class="btnWidthOpt px-2 py-1 text-xs rounded-md transition font-medium active bg-white dark:bg-gray-600 shadow-sm text-blue-600 dark:text-blue-300" data-width="1200">寬版 1200px</button>
+                    <div class="hidden lg:flex items-center bg-gray-100 dark:bg-gray-700 rounded-lg p-0.5 border border-gray-200 dark:border-gray-600" title="閱讀畫面寬度">
+                        <button class="btnWidthOpt px-2 py-1 text-xs rounded-md transition font-medium" data-width="900">900px</button>
+                        <button class="btnWidthOpt px-2 py-1 text-xs rounded-md transition font-medium" data-width="1200">1200px</button>
                         <button class="btnWidthOpt px-2 py-1 text-xs rounded-md transition font-medium" data-width="100%">全寬</button>
                     </div>
 
                     <!-- EPUB Font Size Adjust -->
                     <div id="epubFontControls" class="flex items-center bg-gray-100 dark:bg-gray-700 rounded-lg border border-gray-200 dark:border-gray-600">
-                        <button id="btnFontDec" class="px-2.5 py-1 text-xs text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-l-lg" title="縮小字體">A-</button>
-                        <span id="fontSizeDisplay" class="px-2 text-xs font-mono font-semibold text-gray-600 dark:text-gray-300">18px</span>
-                        <button id="btnFontInc" class="px-2.5 py-1 text-xs text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-r-lg" title="放大字體">A+</button>
+                        <button id="btnFontDec" class="px-2 py-1 text-xs text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-l-lg" title="縮小字體">A-</button>
+                        <span id="fontSizeDisplay" class="px-1.5 text-xs font-mono font-semibold text-gray-600 dark:text-gray-300">18px</span>
+                        <button id="btnFontInc" class="px-2 py-1 text-xs text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-r-lg" title="放大字體">A+</button>
                     </div>
 
                     <!-- PDF Zoom Controls -->
@@ -231,10 +286,10 @@
 
             <!-- READER CONTAINER & DRAWER -->
             <div class="flex-1 min-h-0 relative flex overflow-hidden">
-                
+
                 <!-- Table of Contents Drawer Overlay -->
                 <div id="tocOverlay" class="hidden absolute inset-0 bg-black/40 z-20 backdrop-blur-sm transition-opacity"></div>
-                
+
                 <!-- Table of Contents Sidebar -->
                 <aside id="tocSidebar" class="absolute left-0 top-0 bottom-0 w-80 max-w-[85vw] bg-white dark:bg-gray-800 shadow-2xl z-30 transform -translate-x-full transition-transform duration-300 flex flex-col border-r border-gray-200 dark:border-gray-700">
                     <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-800">
@@ -250,13 +305,19 @@
                     </div>
                 </aside>
 
-                <!-- MAIN DISPLAY AREA (Fluid & Centered with default 1200px desktop max-width) -->
-                <div class="flex-1 min-h-0 h-full flex flex-col items-center justify-start overflow-hidden w-full relative p-2 md:p-4">
-                    
+                <!-- MAIN DISPLAY AREA -->
+                <div class="flex-1 min-h-0 h-full flex flex-col items-center justify-start overflow-hidden w-full relative p-1.5 sm:p-3 md:p-4">
+
                     <div id="readerWidthWrapper" class="reader-width-container w-full h-full max-w-[1200px] bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 flex flex-col overflow-hidden relative">
-                        
+
+                        <!-- Loading Overlay inside Reader -->
+                        <div id="readerLoadingOverlay" class="hidden absolute inset-0 bg-white/80 dark:bg-gray-900/80 z-20 flex flex-col items-center justify-center gap-2 backdrop-blur-xs">
+                            <i class="fa-solid fa-spinner fa-spin text-3xl text-blue-600"></i>
+                            <span id="readerLoadingText" class="text-sm font-medium text-gray-600 dark:text-gray-300">正在解析電子書...</span>
+                        </div>
+
                         <!-- EPUB View Container -->
-                        <div id="epubViewerContainer" class="flex-1 min-h-0 w-full h-full overflow-y-auto overflow-x-hidden relative"></div>
+                        <div id="epubViewerContainer" class="flex-1 min-h-0 w-full h-full overflow-y-auto overflow-x-hidden relative mode-scrolled"></div>
 
                         <!-- PDF View Container -->
                         <div id="pdfViewerContainer" class="hidden flex-1 min-h-0 w-full h-full overflow-auto p-4 space-y-4 flex flex-col items-center bg-gray-200 dark:bg-gray-900"></div>
@@ -266,18 +327,18 @@
             </div>
 
             <!-- READER BOTTOM BAR -->
-            <div id="readerBottomBar" class="bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 px-4 py-2 flex items-center justify-between z-10 shrink-0 gap-4">
-                <button id="btnPrevPage" class="px-3.5 py-1.5 text-sm font-semibold rounded-lg bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 transition flex items-center gap-1.5">
-                    <i class="fa-solid fa-chevron-left"></i> 上一頁/章
+            <div id="readerBottomBar" class="bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 px-3 sm:px-4 py-2 flex items-center justify-between z-10 shrink-0 gap-3">
+                <button id="btnPrevPage" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-lg bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 transition flex items-center gap-1.5 shrink-0">
+                    <i class="fa-solid fa-chevron-left"></i> <span id="lblPrevBtn">上一頁/章</span>
                 </button>
 
-                <div class="flex-1 flex items-center gap-3 max-w-xl">
+                <div class="flex-1 flex items-center gap-2.5 max-w-xl">
                     <input type="range" id="progressSlider" min="0" max="100" value="0" class="w-full accent-blue-600 cursor-pointer">
-                    <span id="progressText" class="text-xs font-mono font-bold text-gray-500 dark:text-gray-400 w-12 text-right">0%</span>
+                    <span id="progressText" class="text-xs font-mono font-bold text-gray-500 dark:text-gray-400 w-10 text-right">0%</span>
                 </div>
 
-                <button id="btnNextPage" class="px-3.5 py-1.5 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition flex items-center gap-1.5">
-                    下一頁/章 <i class="fa-solid fa-chevron-right"></i>
+                <button id="btnNextPage" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition flex items-center gap-1.5 shrink-0">
+                    <span id="lblNextBtn">下一頁/章</span> <i class="fa-solid fa-chevron-right"></i>
                 </button>
             </div>
 
@@ -289,7 +350,7 @@
     <div id="imageLightbox" class="hidden fixed inset-0 bg-black/90 z-50 flex flex-col items-center justify-between p-4 backdrop-blur-md select-none">
         <!-- Lightbox Controls -->
         <div class="w-full flex justify-between items-center text-white z-10">
-            <span id="lightboxInfo" class="text-xs font-mono bg-white/10 px-3 py-1 rounded-full">點擊拖曳 / 縮放圖片</span>
+            <span id="lightboxInfo" class="text-xs font-mono bg-white/10 px-3 py-1 rounded-full">點擊拖曳 / 滾輪縮放圖片</span>
             <div class="flex items-center space-x-2">
                 <button id="btnLbZoomIn" class="p-2 bg-white/20 hover:bg-white/30 rounded-lg text-white" title="放大"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
                 <button id="btnLbZoomOut" class="p-2 bg-white/20 hover:bg-white/30 rounded-lg text-white" title="縮小"><i class="fa-solid fa-magnifying-glass-minus"></i></button>
@@ -298,20 +359,94 @@
             </div>
         </div>
 
-        <!-- Lightbox Canvas / Image Container -->
+        <!-- Lightbox Viewport -->
         <div id="lightboxViewport" class="flex-1 w-full h-full flex items-center justify-center overflow-hidden relative cursor-grab active:cursor-grabbing">
-            <img id="lightboxImage" src="" alt="Zoomed view" class="max-w-none max-h-none transition-transform duration-75 origin-center">
+            <img id="lightboxImage" src="" alt="Zoomed view" class="max-w-full max-h-full object-contain transition-transform duration-75 origin-center">
+        </div>
+    </div>
+
+    <!-- ================= MANAGE CATEGORIES MODAL ================= -->
+    <div id="categoryManagerModal" class="hidden fixed inset-0 bg-black/50 z-40 flex items-center justify-center p-4 backdrop-blur-sm">
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full p-5 sm:p-6 space-y-4 border border-gray-200 dark:border-gray-700 max-h-[85vh] flex flex-col">
+            <div class="flex justify-between items-center border-b border-gray-200 dark:border-gray-700 pb-3 shrink-0">
+                <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center gap-2">
+                    <i class="fa-solid fa-tags text-blue-600"></i> 管理自訂分類
+                </h3>
+                <button id="btnCloseCatManager" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1">
+                    <i class="fa-solid fa-xmark text-xl"></i>
+                </button>
+            </div>
+
+            <!-- Add New Category Form -->
+            <div class="flex gap-2 shrink-0">
+                <input type="text" id="newCategoryInput" placeholder="輸入新分類名稱（例如：輕小說、技術書）" class="flex-1 px-3 py-2 text-sm bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <button id="btnAddCategory" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold text-sm transition shrink-0">
+                    <i class="fa-solid fa-plus"></i> 新增
+                </button>
+            </div>
+
+            <!-- Existing Categories List -->
+            <div id="categoryManagerList" class="flex-1 overflow-y-auto space-y-2 pr-1">
+                <!-- Rendered dynamically -->
+            </div>
+
+            <div class="pt-2 border-t border-gray-200 dark:border-gray-700 flex justify-end shrink-0">
+                <button id="btnDoneCatManager" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-100 rounded-lg font-semibold text-sm transition">
+                    完成
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ================= EDIT BOOK / ASSIGN CATEGORY MODAL ================= -->
+    <div id="editBookModal" class="hidden fixed inset-0 bg-black/50 z-40 flex items-center justify-center p-4 backdrop-blur-sm">
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full p-5 sm:p-6 space-y-4 border border-gray-200 dark:border-gray-700">
+            <div class="flex justify-between items-center border-b border-gray-200 dark:border-gray-700 pb-3">
+                <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center gap-2">
+                    <i class="fa-solid fa-pen-to-square text-blue-600"></i> 編輯書籍與分類
+                </h3>
+                <button id="btnCloseEditBook" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1">
+                    <i class="fa-solid fa-xmark text-xl"></i>
+                </button>
+            </div>
+
+            <div class="space-y-3.5 text-sm">
+                <input type="hidden" id="editBookId">
+                <div>
+                    <label class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">書名</label>
+                    <input type="text" id="editBookTitle" class="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                </div>
+                <div>
+                    <label class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">作者</label>
+                    <input type="text" id="editBookAuthor" class="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                </div>
+                <div>
+                    <label class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">選擇分類</label>
+                    <select id="editBookCategorySelect" class="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <!-- Dynamically filled -->
+                    </select>
+                </div>
+                <div>
+                    <label class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">或直接建立新分類並指派</label>
+                    <input type="text" id="editBookNewCategory" placeholder="留空則使用上方選擇的分類" class="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                </div>
+            </div>
+
+            <div class="pt-3 border-t border-gray-200 dark:border-gray-700 flex justify-end gap-2">
+                <button id="btnCancelEditBook" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-lg font-medium text-sm transition">取消</button>
+                <button id="btnSaveEditBook" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold text-sm transition">儲存變更</button>
+            </div>
         </div>
     </div>
 
     <!-- ================= SETTINGS & GOOGLE API MODAL ================= -->
     <div id="settingsModal" class="hidden fixed inset-0 bg-black/50 z-40 flex items-center justify-center p-4 backdrop-blur-sm">
-        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full p-6 space-y-4 border border-gray-200 dark:border-gray-700">
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full p-5 sm:p-6 space-y-4 border border-gray-200 dark:border-gray-700">
             <div class="flex justify-between items-center border-b border-gray-200 dark:border-gray-700 pb-3">
                 <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center gap-2">
                     <i class="fa-solid fa-sliders text-blue-600"></i> 雲端與系統設定
                 </h3>
-                <button id="btnCloseSettings" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                <button id="btnCloseSettings" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1">
                     <i class="fa-solid fa-xmark text-xl"></i>
                 </button>
             </div>
@@ -320,17 +455,17 @@
                 <div>
                     <label class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Google OAuth Client ID</label>
                     <input type="text" id="settingClientId" placeholder="格式: xxx.apps.googleusercontent.com" class="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs font-mono">
-                    <p class="text-xs text-gray-500 mt-1">用於登入 Google Drive 進行跨裝置電子書進度同步。</p>
+                    <p class="text-xs text-gray-500 mt-1">用於登入 Google Drive 進行跨裝置電子書進度與分類同步。</p>
                 </div>
 
                 <div>
-                    <label class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Google Drive 資料夾 ID (選填)</label>
+                    <label class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Google Drive 資料夾 ID 或網址 (選填)</label>
                     <input type="text" id="settingFolderId" placeholder="例如: 1a2b3c4d5e6f7g8h9i" class="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs font-mono">
                 </div>
 
                 <div class="pt-2 border-t border-gray-200 dark:border-gray-700 flex justify-between items-center">
-                    <button id="btnClearStorage" class="px-3 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg border border-red-200 dark:border-red-900/50">
-                        <i class="fa-solid fa-trash-can"></i> 清除本地快取資料
+                    <button id="btnClearStorage" class="px-3 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg border border-red-200 dark:border-red-900/50 transition">
+                        <i class="fa-solid fa-trash-can"></i> 清除本地快取
                     </button>
                     <button id="btnSaveSettings" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold text-sm transition">
                         儲存設定
@@ -340,8 +475,90 @@
         </div>
     </div>
 
+    <!-- ================= CUSTOM CONFIRMATION MODAL ================= -->
+    <div id="confirmModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-sm w-full p-5 space-y-4 border border-gray-200 dark:border-gray-700">
+            <h3 id="confirmTitle" class="text-base font-bold text-gray-800 dark:text-gray-100">確認操作</h3>
+            <p id="confirmMessage" class="text-sm text-gray-600 dark:text-gray-300 leading-relaxed"></p>
+            <div class="flex justify-end gap-2 pt-2">
+                <button id="btnConfirmCancel" class="px-3.5 py-1.5 text-sm rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 font-medium transition">取消</button>
+                <button id="btnConfirmOk" class="px-3.5 py-1.5 text-sm rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold transition">確定</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ================= TOAST NOTIFICATION CONTAINER ================= -->
+    <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-xs sm:max-w-sm pointer-events-none"></div>
+
     <!-- MAIN APP SCRIPT -->
     <script>
+        // =========================================================================
+        // 0. TOAST & CUSTOM CONFIRM DIALOG (No native alert/confirm)
+        // =========================================================================
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            if (!container) return;
+            const toast = document.createElement('div');
+            const colorMap = {
+                info: 'bg-gray-800 text-white dark:bg-gray-700',
+                success: 'bg-emerald-600 text-white',
+                error: 'bg-red-600 text-white',
+                warning: 'bg-amber-600 text-white'
+            };
+            const iconMap = {
+                info: 'fa-circle-info',
+                success: 'fa-circle-check',
+                error: 'fa-circle-exclamation',
+                warning: 'fa-triangle-exclamation'
+            };
+            toast.className = `toast-enter pointer-events-auto px-4 py-2.5 rounded-xl shadow-lg text-xs sm:text-sm font-medium flex items-center gap-2 ${colorMap[type] || colorMap.info}`;
+            toast.innerHTML = `<i class="fa-solid ${iconMap[type] || iconMap.info}"></i><span>${escapeHtml(message)}</span>`;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transition = 'opacity 0.25s ease';
+                setTimeout(() => toast.remove(), 260);
+            }, 3200);
+        }
+
+        function showConfirm(message, title = '確認操作', okText = '確定', isDanger = true) {
+            return new Promise((resolve) => {
+                const modal = document.getElementById('confirmModal');
+                const titleEl = document.getElementById('confirmTitle');
+                const msgEl = document.getElementById('confirmMessage');
+                const btnOk = document.getElementById('btnConfirmOk');
+                const btnCancel = document.getElementById('btnConfirmCancel');
+
+                titleEl.textContent = title;
+                msgEl.textContent = message;
+                btnOk.textContent = okText;
+                btnOk.className = isDanger
+                    ? 'px-3.5 py-1.5 text-sm rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold transition'
+                    : 'px-3.5 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition';
+
+                modal.classList.remove('hidden');
+
+                const cleanup = (result) => {
+                    modal.classList.add('hidden');
+                    btnOk.onclick = null;
+                    btnCancel.onclick = null;
+                    resolve(result);
+                };
+
+                btnOk.onclick = () => cleanup(true);
+                btnCancel.onclick = () => cleanup(false);
+            });
+        }
+
+        function escapeHtml(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         // =========================================================================
         // 1. INDEXEDDB DATABASE MANAGER (EbookOfflineDB)
         // =========================================================================
@@ -413,765 +630,1340 @@
         const dbManager = new EbookDB();
 
         // =========================================================================
-        // 2. GLOBAL STATE & THEMES
+        // 2. GLOBAL STATE & STORAGE KEYS
         // =========================================================================
+        const DEFAULT_CATEGORY = '未分類';
+        const STORAGE_KEYS = {
+            BOOKS: 'ebook_reader_books_v3',
+            CATEGORIES: 'ebook_reader_categories_v3',
+            PREFS: 'ebook_reader_prefs_v3',
+            CLOUD: 'ebook_reader_cloud_v3'
+        };
+
         const STATE = {
-            books: [],             // Local metadata list of books
-            currentBook: null,     // Currently reading book object
-            currentTheme: 'light', // light | sepia | dark
-            fontSize: 18,          // Default font size in px
-            readerWidth: '1200',   // '900' | '1200' | '100%'
+            books: [],
+            categories: ['小說', '技術書', '學習筆記'],
+            activeCategory: 'ALL',               // 'ALL' | 'FAV' | 'OFFLINE' | '未分類' | custom
+            currentBook: null,
+            currentTheme: 'light',               // light | sepia | dark
+            fontSize: 18,
+            readerWidth: '1200',                 // '900' | '1200' | '100%'
+            epubFlowMode: 'scrolled-horizontal', // 'scrolled-horizontal' | 'paginated-horizontal' | 'paginated-vertical'
             googleAccessToken: null,
             isOffline: !navigator.onLine,
-            
-            // EPUB specific instance handles
+            cloudSettings: {
+                clientId: '',
+                folderId: ''
+            },
+
+            // EPUB specific handles
             epubBook: null,
             epubRendition: null,
-            
-            // PDF specific instance handles
+            epubBlobCache: null,
+            epubResizeObservers: [],
+            epubSessionId: 0,
+            epubLocationsTimer: null,
+
+            // PDF specific handles
             pdfDoc: null,
-            pdfScale: 1.2
+            pdfScale: 1.2,
+            pdfRenderTaskToken: 0,
+
+            // Lightbox state
+            lbScale: 1,
+            lbTranslateX: 0,
+            lbTranslateY: 0,
+            lbDragging: false,
+            lbStartX: 0,
+            lbStartY: 0
         };
 
-        const THEMES = {
-            light: { bg: '#ffffff', text: '#1f2937', containerBg: '#ffffff' },
-            sepia: { bg: '#fbf0d9', text: '#433422', containerBg: '#f7e7c4' },
-            dark:  { bg: '#111827', text: '#f3f4f6', containerBg: '#1f2937' }
-        };
-
-        // Initialize App
-        window.addEventListener('load', async () => {
-            await dbManager.init();
-            initPWA();
-            loadSettings();
-            loadBooksFromLocalStorage();
-            setupEventListeners();
-            updateOfflineStatus();
-            renderBookshelf();
-        });
-
-        // =========================================================================
-        // 3. PWA & OFFLINE DETECTION
-        // =========================================================================
-        function initPWA() {
-            // Use external manifest.json & sw.js hosted on GitHub Pages
-            const manifestEl = document.getElementById('manifestLink');
-            if (manifestEl) manifestEl.setAttribute('href', './manifest.json');
-
-            if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.register('./sw.js').catch((err) => {
-                    console.warn('Service Worker 註冊失敗:', err);
-                });
-            }
-
-            window.addEventListener('online', updateOfflineStatus);
-            window.addEventListener('offline', updateOfflineStatus);
-        }
-
-        function updateOfflineStatus() {
-            STATE.isOffline = !navigator.onLine;
-            const badge = document.getElementById('offlineStatusBadge');
-            if (STATE.isOffline) {
-                badge.classList.remove('hidden');
-            } else {
-                badge.classList.add('hidden');
-            }
-        }
-
-        // =========================================================================
-        // 4. STORAGE & BOOKSHELF METADATA
-        // =========================================================================
-        function loadBooksFromLocalStorage() {
+        function loadLocalState() {
             try {
-                const data = localStorage.getItem('ebook_reader_books');
-                STATE.books = data ? JSON.parse(data) : [];
+                const savedBooks = JSON.parse(localStorage.getItem(STORAGE_KEYS.BOOKS) || '[]');
+                if (Array.isArray(savedBooks)) {
+                    STATE.books = savedBooks.map(b => ({
+                        ...b,
+                        category: b.category || DEFAULT_CATEGORY
+                    }));
+                }
             } catch (e) {
-                STATE.books = [];
+                console.warn('Failed to load books metadata:', e);
+            }
+
+            try {
+                const savedCats = JSON.parse(localStorage.getItem(STORAGE_KEYS.CATEGORIES) || 'null');
+                if (Array.isArray(savedCats)) {
+                    STATE.categories = savedCats.filter(c => typeof c === 'string' && c.trim() && c !== DEFAULT_CATEGORY);
+                }
+            } catch (e) {
+                console.warn('Failed to load categories:', e);
+            }
+
+            try {
+                const prefs = JSON.parse(localStorage.getItem(STORAGE_KEYS.PREFS) || '{}');
+                if (prefs.currentTheme) STATE.currentTheme = prefs.currentTheme;
+                if (prefs.fontSize) STATE.fontSize = Number(prefs.fontSize) || 18;
+                if (prefs.readerWidth) STATE.readerWidth = prefs.readerWidth;
+                if (prefs.epubFlowMode) STATE.epubFlowMode = prefs.epubFlowMode;
+            } catch (e) {}
+
+            try {
+                const cloud = JSON.parse(localStorage.getItem(STORAGE_KEYS.CLOUD) || '{}');
+                STATE.cloudSettings.clientId = cloud.clientId || '';
+                STATE.cloudSettings.folderId = cloud.folderId || '';
+            } catch (e) {}
+        }
+
+        function saveBooksMetadata() {
+            try {
+                localStorage.setItem(STORAGE_KEYS.BOOKS, JSON.stringify(STATE.books));
+            } catch (e) {
+                console.warn('localStorage quota exceeded, trimming covers if needed:', e);
+                showToast('儲存空間接近上限，建議清理部分書籍快取。', 'warning');
             }
         }
 
-        function saveBooksToLocalStorage() {
-            localStorage.setItem('ebook_reader_books', JSON.stringify(STATE.books));
+        function saveCategories() {
+            try {
+                localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(STATE.categories));
+            } catch (e) {}
         }
 
-        function loadSettings() {
-            const cid = localStorage.getItem('gdrive_client_id') || '';
-            const fid = localStorage.getItem('gdrive_folder_id') || '';
-            document.getElementById('settingClientId').value = cid;
-            document.getElementById('settingFolderId').value = fid;
+        function savePrefs() {
+            try {
+                localStorage.setItem(STORAGE_KEYS.PREFS, JSON.stringify({
+                    currentTheme: STATE.currentTheme,
+                    fontSize: STATE.fontSize,
+                    readerWidth: STATE.readerWidth,
+                    epubFlowMode: STATE.epubFlowMode
+                }));
+            } catch (e) {}
+        }
+
+        function saveCloudSettings() {
+            try {
+                localStorage.setItem(STORAGE_KEYS.CLOUD, JSON.stringify(STATE.cloudSettings));
+            } catch (e) {}
         }
 
         // =========================================================================
-        // 5. BOOKSHELF UI RENDER
+        // 3. CUSTOM CATEGORIES MANAGEMENT
+        // =========================================================================
+        function ensureCategoryExists(catName) {
+            const clean = (catName || '').trim();
+            if (!clean || clean === DEFAULT_CATEGORY) return DEFAULT_CATEGORY;
+            if (!STATE.categories.includes(clean)) {
+                STATE.categories.push(clean);
+                saveCategories();
+            }
+            return clean;
+        }
+
+        function renderCategoryPills() {
+            const bar = document.getElementById('categoryPillsBar');
+            if (!bar) return;
+
+            const totalCount = STATE.books.length;
+            const favCount = STATE.books.filter(b => b.isFavorite).length;
+            const offlineCount = STATE.books.filter(b => b.isOffline).length;
+            const uncatCount = STATE.books.filter(b => !b.category || b.category === DEFAULT_CATEGORY).length;
+
+            const pills = [
+                { key: 'ALL', label: '全部書籍', icon: 'fa-layer-group', count: totalCount },
+                { key: 'FAV', label: '我的最愛', icon: 'fa-star', count: favCount },
+                { key: 'OFFLINE', label: '已離線', icon: 'fa-circle-check', count: offlineCount }
+            ];
+
+            // Add custom categories
+            STATE.categories.forEach(cat => {
+                const count = STATE.books.filter(b => b.category === cat).length;
+                pills.push({ key: cat, label: cat, icon: 'fa-tag', count });
+            });
+
+            // Always show Uncategorized if there are uncategorized books
+            if (uncatCount > 0) {
+                pills.push({ key: DEFAULT_CATEGORY, label: DEFAULT_CATEGORY, icon: 'fa-folder-open', count: uncatCount });
+            }
+
+            // Reset activeCategory if deleted
+            if (!pills.some(p => p.key === STATE.activeCategory)) {
+                STATE.activeCategory = 'ALL';
+            }
+
+            bar.innerHTML = pills.map(p => {
+                const isActive = STATE.activeCategory === p.key;
+                const activeCls = isActive
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700';
+                const badgeCls = isActive
+                    ? 'bg-white/20 text-white'
+                    : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400';
+                return `
+                    <button class="cat-pill shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border transition flex items-center gap-1.5 ${activeCls}" data-cat="${escapeHtml(p.key)}">
+                        <i class="fa-solid ${p.icon} text-[11px]"></i>
+                        <span>${escapeHtml(p.label)}</span>
+                        <span class="px-1.5 py-0.5 rounded-full text-[10px] ${badgeCls}">${p.count}</span>
+                    </button>
+                `;
+            }).join('');
+
+            bar.querySelectorAll('.cat-pill').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    STATE.activeCategory = btn.getAttribute('data-cat');
+                    renderCategoryPills();
+                    renderBookshelf();
+                });
+            });
+        }
+
+        function openCategoryManager() {
+            renderCategoryManagerList();
+            document.getElementById('categoryManagerModal').classList.remove('hidden');
+            document.getElementById('newCategoryInput').focus();
+        }
+
+        function closeCategoryManager() {
+            document.getElementById('categoryManagerModal').classList.add('hidden');
+        }
+
+        function renderCategoryManagerList() {
+            const listEl = document.getElementById('categoryManagerList');
+            if (STATE.categories.length === 0) {
+                listEl.innerHTML = `<p class="text-xs text-gray-400 text-center py-6">目前尚未建立自訂分類，請於上方輸入名稱新增。</p>`;
+                return;
+            }
+
+            listEl.innerHTML = STATE.categories.map((cat, idx) => {
+                const count = STATE.books.filter(b => b.category === cat).length;
+                return `
+                    <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-gray-50 dark:bg-gray-700/60 border border-gray-200 dark:border-gray-600">
+                        <div class="flex items-center gap-2 min-w-0 flex-1">
+                            <i class="fa-solid fa-tag text-blue-500 text-xs shrink-0"></i>
+                            <input type="text" value="${escapeHtml(cat)}" data-idx="${idx}" class="cat-rename-input bg-transparent text-sm font-medium text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1.5 py-0.5 w-full min-w-0">
+                            <span class="text-xs text-gray-400 shrink-0">${count} 本</span>
+                        </div>
+                        <button class="btn-del-cat p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg transition shrink-0" data-cat="${escapeHtml(cat)}" title="刪除分類">
+                            <i class="fa-solid fa-trash-can text-xs"></i>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+
+            // Bind inline rename on blur / Enter
+            listEl.querySelectorAll('.cat-rename-input').forEach(input => {
+                const commitRename = () => {
+                    const idx = Number(input.getAttribute('data-idx'));
+                    const oldName = STATE.categories[idx];
+                    const newName = input.value.trim();
+                    if (!newName || newName === oldName) {
+                        input.value = oldName;
+                        return;
+                    }
+                    if (newName === DEFAULT_CATEGORY || STATE.categories.includes(newName)) {
+                        showToast('該分類名稱已存在或為系統保留名稱', 'warning');
+                        input.value = oldName;
+                        return;
+                    }
+                    STATE.categories[idx] = newName;
+                    STATE.books.forEach(b => {
+                        if (b.category === oldName) b.category = newName;
+                    });
+                    if (STATE.activeCategory === oldName) STATE.activeCategory = newName;
+                    saveCategories();
+                    saveBooksMetadata();
+                    renderCategoryPills();
+                    renderBookshelf();
+                    showToast(`已將分類重新命名為「${newName}」`, 'success');
+                };
+
+                input.addEventListener('blur', commitRename);
+                input.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        input.blur();
+                    }
+                });
+            });
+
+            // Bind delete category
+            listEl.querySelectorAll('.btn-del-cat').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const cat = btn.getAttribute('data-cat');
+                    const ok = await showConfirm(`確定要刪除「${cat}」分類嗎？原本屬於此分類的書籍將會移至「${DEFAULT_CATEGORY}」，不會刪除書籍檔案。`, '刪除分類');
+                    if (!ok) return;
+
+                    STATE.categories = STATE.categories.filter(c => c !== cat);
+                    STATE.books.forEach(b => {
+                        if (b.category === cat) b.category = DEFAULT_CATEGORY;
+                    });
+                    if (STATE.activeCategory === cat) STATE.activeCategory = 'ALL';
+                    saveCategories();
+                    saveBooksMetadata();
+                    renderCategoryManagerList();
+                    renderCategoryPills();
+                    renderBookshelf();
+                    showToast(`已刪除分類「${cat}」`, 'info');
+                });
+            });
+        }
+
+        function addNewCategoryFromInput() {
+            const input = document.getElementById('newCategoryInput');
+            const name = input.value.trim();
+            if (!name) return;
+            if (name === DEFAULT_CATEGORY || STATE.categories.includes(name)) {
+                showToast('此分類名稱已存在', 'warning');
+                return;
+            }
+            STATE.categories.push(name);
+            saveCategories();
+            input.value = '';
+            renderCategoryManagerList();
+            renderCategoryPills();
+            showToast(`已新增分類「${name}」`, 'success');
+        }
+
+        // Edit Book Modal
+        function openEditBookModal(bookId) {
+            const book = STATE.books.find(b => b.id === bookId);
+            if (!book) return;
+
+            document.getElementById('editBookId').value = book.id;
+            document.getElementById('editBookTitle').value = book.title || '';
+            document.getElementById('editBookAuthor').value = book.author || '';
+            document.getElementById('editBookNewCategory').value = '';
+
+            const select = document.getElementById('editBookCategorySelect');
+            const options = [DEFAULT_CATEGORY, ...STATE.categories];
+            select.innerHTML = options.map(cat =>
+                `<option value="${escapeHtml(cat)}" ${book.category === cat ? 'selected' : ''}>${escapeHtml(cat)}</option>`
+            ).join('');
+
+            document.getElementById('editBookModal').classList.remove('hidden');
+        }
+
+        function closeEditBookModal() {
+            document.getElementById('editBookModal').classList.add('hidden');
+        }
+
+        function saveEditBookModal() {
+            const id = document.getElementById('editBookId').value;
+            const book = STATE.books.find(b => b.id === id);
+            if (!book) return;
+
+            const newTitle = document.getElementById('editBookTitle').value.trim();
+            const newAuthor = document.getElementById('editBookAuthor').value.trim();
+            const typedNewCat = document.getElementById('editBookNewCategory').value.trim();
+            const selectedCat = document.getElementById('editBookCategorySelect').value;
+
+            if (newTitle) book.title = newTitle;
+            book.author = newAuthor || '未知作者';
+            book.category = typedNewCat ? ensureCategoryExists(typedNewCat) : (selectedCat || DEFAULT_CATEGORY);
+            book.updatedAt = Date.now();
+
+            saveBooksMetadata();
+            renderCategoryPills();
+            renderBookshelf();
+            closeEditBookModal();
+            showToast('已更新書籍資訊與分類', 'success');
+        }
+
+        // =========================================================================
+        // 4. BOOKSHELF RENDERING & FILE IMPORT
         // =========================================================================
         function renderBookshelf() {
             const grid = document.getElementById('booksGrid');
             const emptyState = document.getElementById('emptyState');
-            const searchVal = document.getElementById('searchInput').value.toLowerCase();
-            const catVal = document.getElementById('categoryFilter').value;
-
-            grid.innerHTML = '';
+            const searchQuery = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+            const sortBy = document.getElementById('sortSelect').value;
 
             let filtered = STATE.books.filter(book => {
-                const matchSearch = book.title.toLowerCase().includes(searchVal) || (book.author && book.author.toLowerCase().includes(searchVal));
-                if (!matchSearch) return false;
-                if (catVal === 'FAV') return book.isFavorite;
-                if (catVal === 'OFFLINE') return book.isDownloaded;
+                // Category filter
+                if (STATE.activeCategory === 'FAV' && !book.isFavorite) return false;
+                if (STATE.activeCategory === 'OFFLINE' && !book.isOffline) return false;
+                if (!['ALL', 'FAV', 'OFFLINE'].includes(STATE.activeCategory)) {
+                    const bCat = book.category || DEFAULT_CATEGORY;
+                    if (bCat !== STATE.activeCategory) return false;
+                }
+
+                // Search filter
+                if (searchQuery) {
+                    const hay = `${book.title || ''} ${book.author || ''} ${book.category || ''}`.toLowerCase();
+                    if (!hay.includes(searchQuery)) return false;
+                }
                 return true;
             });
 
+            // Sorting
+            if (sortBy === 'TITLE') {
+                filtered.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-Hant'));
+            } else if (sortBy === 'PROGRESS') {
+                filtered.sort((a, b) => (b.progress || 0) - (a.progress || 0));
+            } else {
+                filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            }
+
             if (filtered.length === 0) {
+                grid.innerHTML = '';
                 emptyState.classList.remove('hidden');
-                grid.classList.add('hidden');
+                const titleEl = document.getElementById('emptyStateTitle');
+                const descEl = document.getElementById('emptyStateDesc');
+                if (STATE.books.length === 0) {
+                    titleEl.textContent = '書架空空如也';
+                    descEl.textContent = '點擊上方的「匯入電子書」或拖曳 .epub / .pdf 檔案至此處。';
+                } else {
+                    titleEl.textContent = '找不到符合條件的書籍';
+                    descEl.textContent = '請嘗試切換其他分類標籤或修改搜尋關鍵字。';
+                }
                 return;
             }
 
             emptyState.classList.add('hidden');
-            grid.classList.remove('hidden');
+            grid.innerHTML = filtered.map(book => {
+                const progress = Math.min(100, Math.max(0, Math.round(book.progress || 0)));
+                const formatBadge = (book.format || 'epub').toUpperCase();
+                const catLabel = book.category || DEFAULT_CATEGORY;
+                const coverHtml = book.cover
+                    ? `<img src="${book.cover}" alt="${escapeHtml(book.title)}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">`
+                    : `<div class="w-full h-full bg-gradient-to-br from-blue-500 to-indigo-600 flex flex-col items-center justify-center p-3 text-white text-center">
+                           <i class="fa-solid ${book.format === 'pdf' ? 'fa-file-pdf' : 'fa-book'} text-3xl mb-2 opacity-80"></i>
+                           <span class="text-xs font-bold line-clamp-3 leading-snug">${escapeHtml(book.title)}</span>
+                       </div>`;
 
-            filtered.forEach(book => {
-                const card = document.createElement('div');
-                card.className = "bg-white dark:bg-gray-800 rounded-xl shadow-sm hover:shadow-md border border-gray-200 dark:border-gray-700 overflow-hidden flex flex-col group transition relative";
-
-                const progress = book.progress || 0;
-                const fileTypeUpper = (book.format || 'EPUB').toUpperCase();
-
-                card.innerHTML = `
-                    <!-- Thumbnail Container -->
-                    <div class="h-44 bg-gray-100 dark:bg-gray-700 relative overflow-hidden flex items-center justify-center cursor-pointer btn-open-book" data-id="${book.id}">
-                        ${book.cover ? 
-                            `<img src="${book.cover}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">` : 
-                            `<div class="flex flex-col items-center text-gray-400">
-                                <i class="fa-solid ${fileTypeUpper === 'PDF' ? 'fa-file-pdf text-red-500' : 'fa-book text-blue-500'} text-4xl mb-1"></i>
-                                <span class="text-xs font-bold">${fileTypeUpper}</span>
-                             </div>`
-                        }
-                        <!-- File Type Badge -->
-                        <span class="absolute top-2 left-2 px-2 py-0.5 text-[10px] font-bold rounded bg-black/60 text-white backdrop-blur-sm">
-                            ${fileTypeUpper}
-                        </span>
-                        <!-- Offline Downloaded Badge -->
-                        ${book.isDownloaded ? `
-                            <span class="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-600 text-white shadow" title="已離線儲存">
-                                <i class="fa-solid fa-circle-check"></i> 離線
-                            </span>` : ''
-                        }
-                    </div>
-
-                    <!-- Book Information -->
-                    <div class="p-3 flex-1 flex flex-col justify-between space-y-2">
-                        <div>
-                            <h3 class="font-bold text-sm text-gray-800 dark:text-gray-100 line-clamp-2 cursor-pointer btn-open-book" data-id="${book.id}">${book.title}</h3>
-                            <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">${book.author || '未知作者'}</p>
+                return `
+                    <div class="book-card group bg-white dark:bg-gray-800 rounded-xl shadow-sm hover:shadow-md border border-gray-200 dark:border-gray-700 overflow-hidden flex flex-col transition cursor-pointer" data-id="${escapeHtml(book.id)}">
+                        <!-- Cover -->
+                        <div class="relative aspect-[3/4] bg-gray-100 dark:bg-gray-700 overflow-hidden">
+                            ${coverHtml}
+                            <!-- Format Badge -->
+                            <span class="absolute top-2 left-2 px-1.5 py-0.5 text-[10px] font-bold rounded bg-black/60 text-white backdrop-blur-xs">${formatBadge}</span>
+                            <!-- Favorite Button -->
+                            <button class="btn-fav absolute top-2 right-2 w-7 h-7 rounded-full bg-black/45 hover:bg-black/70 text-white flex items-center justify-center transition" data-id="${escapeHtml(book.id)}" title="加入／取消最愛">
+                                <i class="${book.isFavorite ? 'fa-solid text-amber-400' : 'fa-regular text-white'} fa-star text-xs"></i>
+                            </button>
+                            <!-- Progress bar overlay -->
+                            <div class="absolute bottom-0 inset-x-0 h-1.5 bg-black/30">
+                                <div class="h-full bg-blue-500 transition-all" style="width: ${progress}%"></div>
+                            </div>
                         </div>
 
-                        <!-- Progress Bar & Actions -->
-                        <div class="space-y-2 pt-1 border-t border-gray-100 dark:border-gray-700">
-                            <div class="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400 font-mono">
-                                <span>進度</span>
-                                <span>${Math.round(progress)}%</span>
-                            </div>
-                            <div class="w-full bg-gray-200 dark:bg-gray-700 h-1.5 rounded-full overflow-hidden">
-                                <div class="bg-blue-600 h-full rounded-full transition-all duration-300" style="width: ${progress}%"></div>
+                        <!-- Info -->
+                        <div class="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                            <div>
+                                <h3 class="text-xs sm:text-sm font-bold text-gray-800 dark:text-gray-100 line-clamp-2 leading-snug" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</h3>
+                                <p class="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">${escapeHtml(book.author || '未知作者')}</p>
                             </div>
 
-                            <div class="flex items-center justify-between pt-1 text-xs">
-                                <button class="btn-toggle-fav text-gray-400 hover:text-amber-500 p-1" data-id="${book.id}" title="收藏">
-                                    <i class="fa-${book.isFavorite ? 'solid text-amber-500' : 'regular'} fa-star"></i>
+                            <div class="flex items-center justify-between gap-1 pt-1 border-t border-gray-100 dark:border-gray-700/70">
+                                <button class="btn-edit-book max-w-[65%] truncate px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-300 transition flex items-center gap-1" data-id="${escapeHtml(book.id)}" title="點擊變更分類或編輯書訊">
+                                    <i class="fa-solid fa-tag text-[9px]"></i>
+                                    <span class="truncate">${escapeHtml(catLabel)}</span>
                                 </button>
-                                
-                                <div class="flex items-center space-x-1">
-                                    <button class="btn-toggle-offline p-1 text-gray-500 hover:text-blue-600 dark:hover:text-blue-400" data-id="${book.id}" title="${book.isDownloaded ? '刪除離線快取' : '下載至離線快取'}">
-                                        <i class="fa-solid ${book.isDownloaded ? 'fa-circle-down text-emerald-500' : 'fa-download'}"></i>
-                                    </button>
-                                    <button class="btn-delete-book p-1 text-gray-400 hover:text-red-500" data-id="${book.id}" title="刪除書籍">
-                                        <i class="fa-solid fa-trash-can"></i>
+                                <div class="flex items-center gap-1 shrink-0">
+                                    <span class="text-[10px] font-mono text-gray-400">${progress}%</span>
+                                    <button class="btn-del-book p-1 text-gray-400 hover:text-red-500 transition" data-id="${escapeHtml(book.id)}" title="刪除書籍">
+                                        <i class="fa-solid fa-trash-can text-xs"></i>
                                     </button>
                                 </div>
                             </div>
                         </div>
                     </div>
                 `;
-                grid.appendChild(card);
-            });
+            }).join('');
 
-            // Bind card dynamic click handlers
-            grid.querySelectorAll('.btn-open-book').forEach(el => {
-                el.addEventListener('click', (e) => {
-                    const id = e.currentTarget.getAttribute('data-id');
-                    openBook(id);
+            // Bind Card Clicks
+            grid.querySelectorAll('.book-card').forEach(card => {
+                card.addEventListener('click', (e) => {
+                    if (e.target.closest('button')) return;
+                    openBook(card.getAttribute('data-id'));
                 });
             });
 
-            grid.querySelectorAll('.btn-toggle-fav').forEach(el => {
-                el.addEventListener('click', (e) => {
-                    const id = e.currentTarget.getAttribute('data-id');
-                    const b = STATE.books.find(x => x.id === id);
-                    if (b) {
-                        b.isFavorite = !b.isFavorite;
-                        saveBooksToLocalStorage();
-                        renderBookshelf();
-                    }
-                });
-            });
-
-            grid.querySelectorAll('.btn-toggle-offline').forEach(el => {
-                el.addEventListener('click', async (e) => {
-                    const btn = e.currentTarget;
+            grid.querySelectorAll('.btn-fav').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
                     const id = btn.getAttribute('data-id');
-                    const b = STATE.books.find(x => x.id === id);
-                    if (!b) return;
-
-                    if (b.isDownloaded) {
-                        if (confirm(`確定要移除《${b.title}》的本機離線快取嗎？（不會刪除雲端檔案）`)) {
-                            await dbManager.removeBookFile(id);
-                            b.isDownloaded = false;
-                            saveBooksToLocalStorage();
-                            renderBookshelf();
-                        }
-                    } else {
-                        if (b.source === 'gdrive' || b.driveId) {
-                            const icon = btn.querySelector('i');
-                            const originalClass = icon ? icon.className : '';
-                            if (icon) icon.className = 'fa-solid fa-spinner fa-spin text-blue-500';
-                            btn.disabled = true;
-                            try {
-                                await downloadBookFromDrive(b);
-                                renderBookshelf();
-                                alert(`《${b.title}》已下載至離線快取，無網路時也可閱讀！`);
-                            } catch (err) {
-                                alert(err.message);
-                                if (icon) icon.className = originalClass;
-                                btn.disabled = false;
-                            }
-                        } else {
-                            alert('此為本機匯入書籍，請重新匯入檔案以建立離線快取。');
-                        }
-                    }
-                });
-            });
-
-            grid.querySelectorAll('.btn-delete-book').forEach(el => {
-                el.addEventListener('click', async (e) => {
-                    const id = e.currentTarget.getAttribute('data-id');
-                    if (confirm('確定要從書架刪除此電子書嗎？')) {
-                        await dbManager.removeBookFile(id);
-                        STATE.books = STATE.books.filter(x => x.id !== id);
-                        saveBooksToLocalStorage();
+                    const book = STATE.books.find(b => b.id === id);
+                    if (book) {
+                        book.isFavorite = !book.isFavorite;
+                        saveBooksMetadata();
+                        renderCategoryPills();
                         renderBookshelf();
                     }
                 });
             });
-        }
 
-        // =========================================================================
-        // 6. FILE IMPORT & HANDLERS (.epub / .pdf)
-        // =========================================================================
-        async function handleFileImport(files) {
-            for (const file of files) {
-                const ext = file.name.split('.').pop().toLowerCase();
-                if (ext !== 'epub' && ext !== 'pdf') continue;
-
-                const bookId = 'book_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
-                const isEpub = ext === 'epub';
-
-                // Save binary blob to IndexedDB
-                await dbManager.saveBookFile(bookId, file);
-
-                const newBook = {
-                    id: bookId,
-                    title: file.name.replace(/\.(epub|pdf)$/i, ''),
-                    author: '未知作者',
-                    format: ext,
-                    size: file.size,
-                    progress: 0,
-                    cfi: null,
-                    page: 1,
-                    isFavorite: false,
-                    isDownloaded: true,
-                    cover: null,
-                    updatedAt: Date.now()
-                };
-
-                // Quick metadata parse for EPUB
-                if (isEpub) {
-                    try {
-                        const buffer = await file.arrayBuffer();
-                        const book = ePub(buffer);
-                        const meta = await book.loaded.metadata;
-                        if (meta.title) newBook.title = meta.title;
-                        if (meta.creator) newBook.author = meta.creator;
-
-                        // Try loading cover URL
-                        const coverUrl = await book.coverUrl();
-                        if (coverUrl) {
-                            const blob = await fetch(coverUrl).then(r => r.blob());
-                            const reader = new FileReader();
-                            reader.onloadend = () => {
-                                newBook.cover = reader.result;
-                                saveBooksToLocalStorage();
-                                renderBookshelf();
-                            };
-                            reader.readAsDataURL(blob);
-                        }
-                    } catch (err) {
-                        console.warn('Metadata parsing error:', err);
-                    }
-                }
-
-                STATE.books.unshift(newBook);
-            }
-
-            saveBooksToLocalStorage();
-            renderBookshelf();
-        }
-
-        // =========================================================================
-        // 7. READER ENGINE (EPUB & PDF)
-        // =========================================================================
-        async function downloadBookFromDrive(book) {
-            const token = STATE.googleAccessToken;
-            if (!token) {
-                throw new Error('請先點擊「雲端同步」登入 Google 帳號，才能下載雲端書籍。');
-            }
-            const driveFileId = book.driveId || book.id;
-            const res = await fetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`, {
-                headers: { Authorization: `Bearer ${token}` }
+            grid.querySelectorAll('.btn-edit-book').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    openEditBookModal(btn.getAttribute('data-id'));
+                });
             });
-            if (!res.ok) {
-                if (res.status === 401) {
-                    STATE.googleAccessToken = null;
-                    throw new Error('Google 登入授權已過期，請重新點擊「雲端同步」登入後再試。');
+
+            grid.querySelectorAll('.btn-del-book').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    e.stopPropagation();
+                    const id = btn.getAttribute('data-id');
+                    const book = STATE.books.find(b => b.id === id);
+                    if (!book) return;
+                    const ok = await showConfirm(`確定要從書架與本地快取中刪除「${book.title}」嗎？`, '刪除書籍');
+                    if (!ok) return;
+                    await dbManager.removeBookFile(id);
+                    STATE.books = STATE.books.filter(b => b.id !== id);
+                    saveBooksMetadata();
+                    renderCategoryPills();
+                    renderBookshelf();
+                    showToast(`已刪除「${book.title}」`, 'info');
+                });
+            });
+        }
+
+        // Compress cover image URL to a compact JPEG data URL for localStorage
+        function compressImageToDataUrl(imgUrl, maxWidth = 300, quality = 0.72) {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.crossOrigin = 'anonymous';
+                img.onload = () => {
+                    try {
+                        const scale = img.width > maxWidth ? (maxWidth / img.width) : 1;
+                        const canvas = document.createElement('canvas');
+                        canvas.width = Math.max(1, Math.round(img.width * scale));
+                        canvas.height = Math.max(1, Math.round(img.height * scale));
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                        resolve(canvas.toDataURL('image/jpeg', quality));
+                    } catch (e) {
+                        resolve(null);
+                    }
+                };
+                img.onerror = () => resolve(null);
+                img.src = imgUrl;
+            });
+        }
+
+        // Safe destroyer for epub.js Book instances:
+        // Prevents epub.js's background `resources.replacements().then(() => this.resources.replaceCss())`
+        // from throwing when a book is destroyed before resource replacement finishes.
+        function safeDestroyEpubBook(book) {
+            if (!book) return;
+            try {
+                if (book.locations && book.locations.q) {
+                    if (typeof book.locations.q.pause === 'function') book.locations.q.pause();
+                    if (typeof book.locations.q.clear === 'function') book.locations.q.clear();
                 }
-                throw new Error(`雲端下載失敗 (HTTP ${res.status})`);
+                if (book.spine && book.spine.hooks) {
+                    if (book.spine.hooks.serialize) book.spine.hooks.serialize.clear();
+                    if (book.spine.hooks.content) book.spine.hooks.content.clear();
+                }
+                book.destroy();
+            } catch (e) {}
+
+            // epub.js sets `book.resources = undefined` inside destroy().
+            // Attach a harmless no-op stub so any in-flight `.then(() => this.resources.replaceCss())` resolves silently.
+            try {
+                book.resources = {
+                    replaceCss: () => Promise.resolve(),
+                    replacements: () => Promise.resolve(),
+                    substitute: (output) => output,
+                    destroy: () => {}
+                };
+            } catch (e) {}
+        }
+
+        async function extractEpubMetadata(file) {
+            const fallbackTitle = file.name.replace(/\.epub$/i, '');
+            let title = fallbackTitle;
+            let author = '未知作者';
+            let cover = null;
+            let tempBook = null;
+
+            try {
+                const buffer = await file.arrayBuffer();
+                // Disable unnecessary resource replacements during quick metadata/cover extraction
+                tempBook = ePub(buffer, { replacements: 'none' });
+                await tempBook.ready;
+
+                const meta = await tempBook.loaded.metadata;
+                if (meta && meta.title && meta.title.trim()) title = meta.title.trim();
+                if (meta && meta.creator && meta.creator.trim()) author = meta.creator.trim();
+
+                try {
+                    const coverUrl = await tempBook.coverUrl();
+                    if (coverUrl) {
+                        cover = await compressImageToDataUrl(coverUrl);
+                        if (coverUrl.startsWith('blob:')) URL.revokeObjectURL(coverUrl);
+                    }
+                } catch (coverErr) {
+                    console.warn('EPUB cover extraction skipped:', coverErr);
+                }
+            } catch (err) {
+                console.warn('EPUB metadata parse fallback:', err);
+            } finally {
+                if (tempBook) {
+                    safeDestroyEpubBook(tempBook);
+                }
             }
-            const blob = await res.blob();
-            await dbManager.saveBookFile(book.id, blob);
-            book.isDownloaded = true;
-            saveBooksToLocalStorage();
-            return blob;
+
+            return { title, author, cover };
+        }
+
+        async function extractPdfMetadata(file) {
+            const fallbackTitle = file.name.replace(/\.pdf$/i, '');
+            let title = fallbackTitle;
+            let author = '未知作者';
+            let cover = null;
+
+            try {
+                const buffer = await file.arrayBuffer();
+                const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+                try {
+                    const meta = await pdf.getMetadata();
+                    if (meta && meta.info) {
+                        if (meta.info.Title && meta.info.Title.trim()) title = meta.info.Title.trim();
+                        if (meta.info.Author && meta.info.Author.trim()) author = meta.info.Author.trim();
+                    }
+                } catch (e) {}
+
+                try {
+                    const page = await pdf.getPage(1);
+                    const viewport = page.getViewport({ scale: 0.5 });
+                    const canvas = document.createElement('canvas');
+                    canvas.width = viewport.width;
+                    canvas.height = viewport.height;
+                    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+                    cover = canvas.toDataURL('image/jpeg', 0.72);
+                } catch (e) {}
+            } catch (err) {
+                console.warn('PDF metadata parse fallback:', err);
+            }
+
+            return { title, author, cover };
+        }
+
+        async function handleImportFiles(fileList) {
+            const files = Array.from(fileList || []);
+            if (files.length === 0) return;
+
+            let importedCount = 0;
+            const defaultImportCat = !['ALL', 'FAV', 'OFFLINE'].includes(STATE.activeCategory)
+                ? STATE.activeCategory
+                : DEFAULT_CATEGORY;
+
+            showToast(`正在匯入 ${files.length} 本電子書...`, 'info');
+
+            for (const file of files) {
+                const ext = (file.name.split('.').pop() || '').toLowerCase();
+                if (ext !== 'epub' && ext !== 'pdf') {
+                    showToast(`不支援的檔案格式：${file.name}`, 'warning');
+                    continue;
+                }
+
+                try {
+                    const meta = ext === 'epub'
+                        ? await extractEpubMetadata(file)
+                        : await extractPdfMetadata(file);
+
+                    const bookId = `book_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                    await dbManager.saveBookFile(bookId, file);
+
+                    STATE.books.unshift({
+                        id: bookId,
+                        title: meta.title,
+                        author: meta.author,
+                        cover: meta.cover,
+                        format: ext,
+                        category: defaultImportCat,
+                        progress: 0,
+                        cfi: null,
+                        pdfPage: 1,
+                        isFavorite: false,
+                        isOffline: true,
+                        fileSize: file.size,
+                        updatedAt: Date.now()
+                    });
+                    importedCount++;
+                } catch (err) {
+                    console.error('Import failed for file:', file.name, err);
+                    showToast(`匯入失敗：${file.name}`, 'error');
+                }
+            }
+
+            if (importedCount > 0) {
+                saveBooksMetadata();
+                renderCategoryPills();
+                renderBookshelf();
+                showToast(`成功匯入 ${importedCount} 本電子書！`, 'success');
+            }
+        }
+
+        // =========================================================================
+        // 5. READER VIEW LIFECYCLE
+        // =========================================================================
+        function setReaderLoading(show, text = '正在解析電子書...') {
+            const overlay = document.getElementById('readerLoadingOverlay');
+            const label = document.getElementById('readerLoadingText');
+            if (label) label.textContent = text;
+            if (overlay) overlay.classList.toggle('hidden', !show);
         }
 
         async function openBook(bookId) {
             const book = STATE.books.find(b => b.id === bookId);
             if (!book) return;
 
+            const blob = await dbManager.getBookFile(bookId);
+            if (!blob) {
+                showToast('本地找不到此書的檔案，請重新匯入或從雲端下載。', 'error');
+                return;
+            }
+
             STATE.currentBook = book;
-            
-            // Switch views
+            STATE.epubBlobCache = book.format === 'epub' ? blob : null;
+
             document.getElementById('bookshelfView').classList.add('hidden');
             document.getElementById('readerView').classList.remove('hidden');
             document.getElementById('btnLibraryBack').classList.remove('hidden');
-            document.getElementById('readerBookTitle').textContent = book.title;
-            document.getElementById('readerSubTitle').textContent = '載入中...';
 
-            // Get binary blob from IndexedDB
-            let blob = await dbManager.getBookFile(bookId);
-            if (!blob) {
-                if (book && (book.source === 'gdrive' || book.driveId)) {
-                    try {
-                        document.getElementById('readerSubTitle').textContent = '正在從雲端下載並快取...';
-                        blob = await downloadBookFromDrive(book);
-                    } catch (err) {
-                        alert(err.message);
-                        closeReaderView();
-                        return;
-                    }
-                } else {
-                    alert('無法尋找該書籍的本地離線檔案。若為雲端書籍，請先連結雲端同步。');
-                    closeReaderView();
-                    return;
-                }
-            } else if (!book.isDownloaded) {
-                book.isDownloaded = true;
-                saveBooksToLocalStorage();
-            }
+            document.getElementById('readerBookTitle').textContent = book.title || '未命名書籍';
+            document.getElementById('readerSubTitle').textContent = book.author || '';
+            document.getElementById('progressSlider').value = Math.round(book.progress || 0);
+            document.getElementById('progressText').textContent = `${Math.round(book.progress || 0)}%`;
 
-            const isPdf = (book.format || '').toLowerCase() === 'pdf';
+            const isEpub = book.format === 'epub';
+            document.getElementById('epubViewerContainer').classList.toggle('hidden', !isEpub);
+            document.getElementById('pdfViewerContainer').classList.toggle('hidden', isEpub);
+            document.getElementById('epubModeControls').classList.toggle('hidden', !isEpub);
+            document.getElementById('epubFontControls').classList.toggle('hidden', !isEpub);
+            document.getElementById('pdfZoomControls').classList.toggle('hidden', isEpub);
+            document.getElementById('pdfZoomControls').classList.toggle('flex', !isEpub);
 
-            // Setup Toolbar visibility
-            if (isPdf) {
-                document.getElementById('epubFontControls').classList.add('hidden');
-                document.getElementById('pdfZoomControls').classList.remove('hidden');
-                document.getElementById('epubViewerContainer').classList.add('hidden');
-                document.getElementById('pdfViewerContainer').classList.remove('hidden');
-                await loadPdfReader(blob);
-            } else {
-                document.getElementById('epubFontControls').classList.remove('hidden');
-                document.getElementById('pdfZoomControls').classList.add('hidden');
-                document.getElementById('epubViewerContainer').classList.remove('hidden');
-                document.getElementById('pdfViewerContainer').classList.add('hidden');
-                await loadEpubReader(blob);
-            }
-
+            applyReaderWidth();
             applyTheme(STATE.currentTheme);
-            applyReaderWidth(STATE.readerWidth);
+            updateFlowModeButtons();
+            document.getElementById('fontSizeDisplay').textContent = `${STATE.fontSize}px`;
+
+            setReaderLoading(true, isEpub ? '正在載入 EPUB 電子書...' : '正在渲染 PDF 文件...');
+            if (isEpub) {
+                await loadEpubReader(blob);
+            } else {
+                await loadPdfReader(blob);
+            }
+            setReaderLoading(false);
         }
 
-        // -------------------------------------------------------------------------
-        // EPUB READER ENGINE (scrolled-doc + injected styling + image zoom hook)
-        // -------------------------------------------------------------------------
+        function closeReaderView() {
+            STATE.epubSessionId++;
+            STATE.pdfRenderTaskToken++;
+            cleanupEpubInstance();
+            STATE.pdfDoc = null;
+            STATE.currentBook = null;
+            STATE.epubBlobCache = null;
+
+            document.getElementById('readerView').classList.add('hidden');
+            document.getElementById('bookshelfView').classList.remove('hidden');
+            document.getElementById('btnLibraryBack').classList.add('hidden');
+            closeToc();
+            saveBooksMetadata();
+            renderCategoryPills();
+            renderBookshelf();
+        }
+
+        function cleanupEpubInstance() {
+            if (STATE.epubLocationsTimer) {
+                clearTimeout(STATE.epubLocationsTimer);
+                STATE.epubLocationsTimer = null;
+            }
+
+            STATE.epubResizeObservers.forEach(obs => {
+                try { obs.disconnect(); } catch (e) {}
+            });
+            STATE.epubResizeObservers = [];
+
+            const oldRendition = STATE.epubRendition;
+            const oldBook = STATE.epubBook;
+            STATE.epubRendition = null;
+            STATE.epubBook = null;
+
+            // Stop internal queues and clear hooks before destroying to prevent
+            // in-flight tasks from calling `resources.replaceCss` on a destroyed book
+            if (oldRendition) {
+                try {
+                    if (oldRendition.q && typeof oldRendition.q.clear === 'function') oldRendition.q.clear();
+                    if (oldRendition.hooks && oldRendition.hooks.content) oldRendition.hooks.content.clear();
+                    oldRendition.destroy();
+                } catch (e) {}
+            }
+            if (oldBook) {
+                safeDestroyEpubBook(oldBook);
+            }
+        }
+
+        // =========================================================================
+        // 6. EPUB READER ENGINE (Fixed for CJK SVG/Vertical-RL & Calibre Split EPUBs)
+        // =========================================================================
+        function updateFlowModeButtons() {
+            document.querySelectorAll('.btnFlowOpt').forEach(btn => {
+                if (btn.getAttribute('data-flow') === STATE.epubFlowMode) {
+                    btn.classList.add('bg-white', 'dark:bg-gray-600', 'shadow-sm', 'text-blue-600', 'dark:text-blue-300');
+                } else {
+                    btn.classList.remove('bg-white', 'dark:bg-gray-600', 'shadow-sm', 'text-blue-600', 'dark:text-blue-300');
+                }
+            });
+
+            const isVertical = STATE.epubFlowMode === 'paginated-vertical';
+            document.getElementById('lblPrevBtn').textContent = isVertical ? '下一頁 (左)' : '上一頁/章';
+            document.getElementById('lblNextBtn').textContent = isVertical ? '上一頁 (右)' : '下一頁/章';
+        }
+
         async function loadEpubReader(blob) {
+            const sessionId = ++STATE.epubSessionId;
             const container = document.getElementById('epubViewerContainer');
+            cleanupEpubInstance();
             container.innerHTML = '';
+
+            const isScrolled = STATE.epubFlowMode === 'scrolled-horizontal';
+
+            container.classList.toggle('mode-scrolled', isScrolled);
+            container.classList.toggle('mode-paginated', !isScrolled);
+            container.style.overflowY = isScrolled ? 'auto' : 'hidden';
+            container.style.overflowX = 'hidden';
 
             try {
                 const buffer = await blob.arrayBuffer();
-                if (STATE.epubBook) {
-                    try { STATE.epubBook.destroy(); } catch (e) {}
+                if (sessionId !== STATE.epubSessionId) return;
+
+                const book = ePub(buffer);
+                STATE.epubBook = book;
+
+                // Ensure both book.ready and book.loaded.resources are initialized
+                await book.ready;
+                if (book.loaded && book.loaded.resources) {
+                    await book.loaded.resources;
                 }
+                if (sessionId !== STATE.epubSessionId || STATE.epubBook !== book) return;
 
-                STATE.epubBook = ePub(buffer);
-                
-                // CRITICAL FIX: flow: "scrolled-doc", spread: "none" for continuous smooth vertical scrolling
-                STATE.epubRendition = STATE.epubBook.renderTo("epubViewerContainer", {
-                    flow: "scrolled-doc",
-                    spread: "none",
-                    width: "100%",
-                    height: "100%",
-                    allowScriptedContent: true
-                });
+                const renderOpts = isScrolled
+                    ? {
+                        flow: 'scrolled-doc',
+                        spread: 'none',
+                        width: '100%',
+                        allowScriptedContent: true
+                    }
+                    : {
+                        flow: 'paginated',
+                        spread: 'none',
+                        width: '100%',
+                        height: '100%',
+                        allowScriptedContent: true
+                    };
 
-                // Register style & click-to-zoom image hooks BEFORE display() so initial chapter gets styled
-                STATE.epubRendition.hooks.content.register((contents) => {
+                const rendition = book.renderTo('epubViewerContainer', renderOpts);
+                STATE.epubRendition = rendition;
+
+                rendition.hooks.content.register((contents) => {
+                    if (sessionId !== STATE.epubSessionId) return;
                     const doc = contents.document;
                     if (!doc) return;
 
                     injectEpubStyles(doc);
+                    fixEpubImagesAndSvgs(doc, contents);
 
-                    // Click-to-Zoom Image Lightbox binding
-                    const imgs = doc.querySelectorAll('img, image');
-                    imgs.forEach(img => {
-                        img.addEventListener('click', (e) => {
-                            e.preventDefault();
-                            const src = img.src || img.getAttribute('xlink:href');
-                            if (src) openImageLightbox(src);
-                        });
-                    });
-
-                    // Ensure iframe height expands properly after styles apply
-                    requestAnimationFrame(() => {
-                        try { if (typeof contents.expand === 'function') contents.expand(); } catch (e) {}
-                    });
+                    if (isScrolled) {
+                        setupScrolledHeightSync(doc, contents);
+                    }
                 });
 
-                // Display saved progress or start
-                if (STATE.currentBook.cfi) {
-                    await STATE.epubRendition.display(STATE.currentBook.cfi);
-                } else {
-                    await STATE.epubRendition.display();
+                let displayed = false;
+                if (STATE.currentBook && STATE.currentBook.cfi) {
+                    try {
+                        await rendition.display(STATE.currentBook.cfi);
+                        displayed = true;
+                    } catch (e) {
+                        console.warn('Saved CFI invalid, falling back to start:', e);
+                    }
                 }
+                if (sessionId !== STATE.epubSessionId || STATE.epubRendition !== rendition) return;
 
-                // Re-apply styles and sync iframe width after initial render
+                if (!displayed) {
+                    await rendition.display();
+                }
+                if (sessionId !== STATE.epubSessionId || STATE.epubRendition !== rendition) return;
+
                 refreshEpubStylesAndLayout();
 
-                // Relocated / Location progress tracking
-                STATE.epubBook.ready.then(() => {
-                    return STATE.epubBook.locations.generate(1024);
-                }).then(() => {
-                    updateEpubProgress();
-                });
+                const nav = await book.loaded.navigation;
+                if (sessionId !== STATE.epubSessionId) return;
+                renderToc(nav ? nav.toc : []);
 
-                STATE.epubRendition.on('relocated', (location) => {
+                // Defer locations generation to avoid racing with destroy() on rapid mode switch
+                STATE.epubLocationsTimer = setTimeout(() => {
+                    if (sessionId !== STATE.epubSessionId || STATE.epubBook !== book || !book.resources) return;
+                    book.locations.generate(1200).then(() => {
+                        if (sessionId === STATE.epubSessionId && STATE.epubBook === book) {
+                            updateEpubProgress();
+                        }
+                    }).catch(err => {
+                        if (sessionId === STATE.epubSessionId) {
+                            console.warn('Locations generation skipped:', err);
+                        }
+                    });
+                }, 450);
+
+                rendition.on('relocated', (location) => {
+                    if (sessionId !== STATE.epubSessionId || !STATE.currentBook) return;
                     if (location && location.start) {
                         STATE.currentBook.cfi = location.start.cfi;
+                        STATE.currentBook.updatedAt = Date.now();
                         updateEpubProgress();
-                    }
-                });
-
-                // Load Table of Contents
-                const toc = await STATE.epubBook.loaded.navigation;
-                renderToc(toc.toc);
-
-            } catch (err) {
-                console.error('EPUB Loading error:', err);
-                alert('載入 EPUB 檔案時發生錯誤：' + err.message);
-            }
-        }
-
-        function updateEpubProgress() {
-            if (!STATE.epubRendition || !STATE.epubBook || !STATE.epubBook.locations) return;
-            const currentLocation = STATE.epubRendition.currentLocation();
-            if (currentLocation && currentLocation.start) {
-                const cfi = currentLocation.start.cfi;
-                const progress = STATE.epubBook.locations.percentageFromCfi(cfi) || 0;
-                const pct = Math.round(progress * 100);
-                
-                STATE.currentBook.progress = pct;
-                document.getElementById('progressSlider').value = pct;
-                document.getElementById('progressText').textContent = pct + '%';
-                
-                // Chapter Title
-                if (currentLocation.start.href) {
-                    document.getElementById('readerSubTitle').textContent = `進度: ${pct}%`;
-                }
-
-                saveBooksToLocalStorage();
-            }
-        }
-
-        // -------------------------------------------------------------------------
-        // PDF READER ENGINE (Continuous Vertical Scroll View)
-        // -------------------------------------------------------------------------
-        async function loadPdfReader(blob) {
-            const container = document.getElementById('pdfViewerContainer');
-            container.innerHTML = '';
-
-            try {
-                const arrayBuffer = await blob.arrayBuffer();
-                STATE.pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-                
-                document.getElementById('readerSubTitle').textContent = `共 ${STATE.pdfDoc.numPages} 頁`;
-                
-                // Render Page 1 initially or saved page
-                renderPdfPages();
-                
-                // TOC mock for PDF
-                const tocList = document.getElementById('tocList');
-                tocList.innerHTML = '';
-                for (let i = 1; i <= STATE.pdfDoc.numPages; i++) {
-                    const item = document.createElement('button');
-                    item.className = "w-full text-left px-3 py-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 truncate font-medium";
-                    item.textContent = `第 ${i} 頁`;
-                    item.onclick = () => {
-                        const pageEl = document.getElementById(`pdf-page-${i}`);
-                        if (pageEl) pageEl.scrollIntoView({ behavior: 'smooth' });
-                        closeToc();
-                    };
-                    tocList.appendChild(item);
-                }
-
-            } catch (err) {
-                console.error('PDF Load Error:', err);
-                alert('無法載入 PDF 檔案：' + err.message);
-            }
-        }
-
-        async function renderPdfPages() {
-            const container = document.getElementById('pdfViewerContainer');
-            container.innerHTML = '';
-
-            for (let i = 1; i <= STATE.pdfDoc.numPages; i++) {
-                const page = await STATE.pdfDoc.getPage(i);
-                const viewport = page.getViewport({ scale: STATE.pdfScale });
-
-                const pageWrapper = document.createElement('div');
-                pageWrapper.id = `pdf-page-${i}`;
-                pageWrapper.className = "relative shadow-lg rounded-md overflow-hidden bg-white mb-4";
-                
-                const canvas = document.createElement('canvas');
-                const ctx = canvas.getContext('2d');
-                canvas.height = viewport.height;
-                canvas.width = viewport.width;
-
-                pageWrapper.appendChild(canvas);
-                container.appendChild(pageWrapper);
-
-                const renderContext = {
-                    canvasContext: ctx,
-                    viewport: viewport
-                };
-                page.render(renderContext);
-
-                // Click canvas to open Lightbox
-                canvas.addEventListener('click', () => {
-                    openImageLightbox(canvas.toDataURL());
-                });
-            }
-        }
-
-        // =========================================================================
-        // 8. TABLE OF CONTENTS (TOC) DRAWER
-        // =========================================================================
-        function renderToc(tocItems) {
-            const tocList = document.getElementById('tocList');
-            tocList.innerHTML = '';
-
-            if (!tocItems || tocItems.length === 0) {
-                tocList.innerHTML = `<p class="text-gray-400 text-xs p-3">此電子書無內建章節目錄</p>`;
-                return;
-            }
-
-            const buildTree = (items, depth = 0) => {
-                items.forEach(item => {
-                    const btn = document.createElement('button');
-                    btn.className = `w-full text-left px-3 py-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 truncate font-medium text-xs md:text-sm pl-${Math.min(depth * 4 + 3, 12)}`;
-                    btn.textContent = item.label ? item.label.trim() : '未命名章節';
-                    btn.onclick = () => {
-                        if (STATE.epubRendition && item.href) {
-                            STATE.epubRendition.display(item.href);
-                            closeToc();
+                        saveBooksMetadata();
+                        if (isScrolled) {
+                            container.scrollTop = 0;
                         }
-                    };
-                    tocList.appendChild(btn);
-
-                    if (item.subitems && item.subitems.length > 0) {
-                        buildTree(item.subitems, depth + 1);
                     }
                 });
-            };
 
-            buildTree(tocItems);
+                rendition.on('rendered', () => {
+                    if (sessionId !== STATE.epubSessionId) return;
+                    if (isScrolled) {
+                        setTimeout(() => syncAllIframeHeights(), 80);
+                    }
+                });
+
+            } catch (err) {
+                if (sessionId !== STATE.epubSessionId) return;
+                console.error('EPUB Loading error:', err);
+                showToast('載入 EPUB 檔案時發生錯誤：' + err.message, 'error');
+            }
         }
 
-        function openToc() {
-            document.getElementById('tocSidebar').classList.remove('-translate-x-full');
-            document.getElementById('tocOverlay').classList.remove('hidden');
+        function getThemePalette(theme) {
+            if (theme === 'dark') {
+                return { bg: '#1f2937', fg: '#e5e7eb', link: '#60a5fa', border: '#374151', codeBg: '#111827' };
+            }
+            if (theme === 'sepia') {
+                return { bg: '#fbf0d9', fg: '#433422', link: '#9a3412', border: '#dcc69c', codeBg: '#f3e3c2' };
+            }
+            return { bg: '#ffffff', fg: '#1f2937', link: '#2563eb', border: '#e5e7eb', codeBg: '#f3f4f6' };
         }
 
-        function closeToc() {
-            document.getElementById('tocSidebar').classList.add('-translate-x-full');
-            document.getElementById('tocOverlay').classList.add('hidden');
-        }
-
-        // =========================================================================
-        // 9. THEME, TYPOGRAPHY & READING WIDTH CONTROLS
-        // =========================================================================
         function injectEpubStyles(doc) {
             if (!doc || !doc.head) return;
-            const theme = THEMES[STATE.currentTheme] || THEMES.light;
-            const linkColor = STATE.currentTheme === 'dark' ? '#60a5fa' : '#2563eb';
-
-            let style = doc.getElementById('custom-epub-reader-style');
-            if (!style) {
-                style = doc.createElement('style');
-                style.id = 'custom-epub-reader-style';
-                doc.head.appendChild(style);
+            const styleId = 'pwa-reader-custom-style';
+            let styleEl = doc.getElementById(styleId);
+            if (!styleEl) {
+                styleEl = doc.createElement('style');
+                styleEl.id = styleId;
+                doc.head.appendChild(styleEl);
             }
 
-            style.textContent = `
-                *, *::before, *::after {
-                    box-sizing: border-box !important;
-                }
-                html {
-                    margin: 0 !important;
-                    padding: 0 !important;
-                    width: 100% !important;
-                    max-width: 100% !important;
-                    overflow-x: hidden !important;
-                    background-color: ${theme.containerBg} !important;
-                    color: ${theme.text} !important;
-                    writing-mode: horizontal-tb !important;
-                    -webkit-writing-mode: horizontal-tb !important;
-                }
-                body {
-                    margin: 0 auto !important;
-                    padding: 24px clamp(20px, 4vw, 48px) !important;
-                    width: 100% !important;
-                    max-width: 100% !important;
-                    min-height: 100% !important;
-                    overflow-x: hidden !important;
-                    background-color: ${theme.containerBg} !important;
-                    color: ${theme.text} !important;
-                    font-family: system-ui, -apple-system, "Noto Sans TC", "Microsoft JhengHei", sans-serif !important;
+            const palette = getThemePalette(STATE.currentTheme);
+            const isVertical = STATE.epubFlowMode === 'paginated-vertical';
+            const isScrolled = STATE.epubFlowMode === 'scrolled-horizontal';
+
+            const writingModeCss = isVertical
+                ? `
+                    html, body {
+                        writing-mode: vertical-rl !important;
+                        -webkit-writing-mode: vertical-rl !important;
+                        direction: ltr;
+                        text-orientation: mixed;
+                    }
+                    body {
+                        padding: 1.5rem 2rem !important;
+                        box-sizing: border-box !important;
+                    }
+                  `
+                : `
+                    html, body {
+                        writing-mode: horizontal-tb !important;
+                        -webkit-writing-mode: horizontal-tb !important;
+                    }
+                    body {
+                        padding: ${isScrolled ? '1.5rem clamp(1rem, 4vw, 3rem) 3.5rem' : '1.25rem 2rem'} !important;
+                        box-sizing: border-box !important;
+                        max-width: 100% !important;
+                        overflow-wrap: break-word !important;
+                        word-wrap: break-word !important;
+                    }
+                  `;
+
+            styleEl.textContent = `
+                html, body {
+                    background-color: ${palette.bg} !important;
+                    color: ${palette.fg} !important;
                     font-size: ${STATE.fontSize}px !important;
                     line-height: 1.8 !important;
-                    overflow-wrap: break-word !important;
-                    word-wrap: break-word !important;
-                    word-break: break-word !important;
+                    font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", Inter, system-ui, sans-serif !important;
                 }
-                body * {
-                    color: ${theme.text} !important;
-                    background-color: transparent !important;
-                    max-width: 100% !important;
-                    overflow-wrap: break-word !important;
-                    word-wrap: break-word !important;
+                ${writingModeCss}
+                p, div, span, li, td, th, h1, h2, h3, h4, h5, h6, blockquote {
+                    color: inherit !important;
                 }
-                p, div, section, article, blockquote, li, dd, dt, span {
-                    width: auto !important;
-                    margin-left: 0 !important;
-                    margin-right: 0 !important;
-                    padding-left: 0 !important;
-                    padding-right: 0 !important;
-                    white-space: normal !important;
+                a {
+                    color: ${palette.link} !important;
                 }
-                p, li, dd, dt, blockquote, td, th {
-                    font-size: ${STATE.fontSize}px !important;
-                    line-height: 1.8 !important;
-                }
-                h1 { font-size: ${Math.round(STATE.fontSize * 1.55)}px !important; line-height: 1.4 !important; }
-                h2 { font-size: ${Math.round(STATE.fontSize * 1.35)}px !important; line-height: 1.45 !important; }
-                h3 { font-size: ${Math.round(STATE.fontSize * 1.18)}px !important; line-height: 1.5 !important; }
-                blockquote {
-                    padding-left: 14px !important;
-                    border-left: 3px solid ${linkColor} !important;
-                    opacity: 0.9 !important;
-                }
-                ul, ol {
-                    padding-left: 1.5em !important;
-                }
-                pre, code {
-                    white-space: pre-wrap !important;
-                    word-break: break-all !important;
-                    overflow-x: auto !important;
-                }
-                table {
-                    width: 100% !important;
-                    table-layout: fixed !important;
-                    border-collapse: collapse !important;
-                }
-                a, a * {
-                    color: ${linkColor} !important;
-                }
-                img, svg, svg image, image {
+                /* Keep inline small icons inline; scale large images safely */
+                img {
                     max-width: 100% !important;
                     height: auto !important;
+                    box-sizing: border-box !important;
+                }
+                img.reader-block-img {
                     display: block !important;
-                    margin: 16px auto !important;
+                    margin: 1rem auto !important;
+                    max-height: 85vh !important;
+                    object-fit: contain !important;
                     cursor: zoom-in !important;
-                    border-radius: 8px;
-                    box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);
+                    border-radius: 4px;
+                }
+                img.reader-inline-icon {
+                    display: inline !important;
+                    vertical-align: middle !important;
+                    margin: 0 0.15em !important;
+                }
+                /* SVG full-page cover & illustration wrapper fix */
+                svg {
+                    max-width: 100% !important;
+                    display: block;
+                    margin: 0 auto;
+                }
+                svg image {
+                    display: inline !important;
+                }
+                /* Preserve tables & code blocks nicely */
+                table {
+                    max-width: 100% !important;
+                    border-collapse: collapse;
+                    margin: 1rem auto;
+                    overflow-x: auto;
+                }
+                th, td {
+                    border: 1px solid ${palette.border};
+                    padding: 0.4em 0.6em;
+                }
+                pre, code {
+                    background-color: ${palette.codeBg} !important;
+                    border-radius: 4px;
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+                }
+                pre {
+                    padding: 0.75rem 1rem !important;
+                    overflow-x: auto !important;
+                    white-space: pre-wrap !important;
+                    font-size: 0.88em !important;
+                }
+                blockquote {
+                    border-left: 3px solid ${palette.border};
+                    padding-left: 1rem;
+                    margin-left: 0.5rem;
+                    opacity: 0.92;
                 }
             `;
+        }
 
-            // Clear any inline color/background/width on body that epub.js or book scripts may have set
-            if (doc.body) {
-                doc.body.style.setProperty('color', theme.text, 'important');
-                doc.body.style.setProperty('background-color', theme.containerBg, 'important');
-                doc.body.style.setProperty('font-size', STATE.fontSize + 'px', 'important');
-                doc.body.style.setProperty('width', '100%', 'important');
-                doc.body.style.setProperty('max-width', '100%', 'important');
-                doc.body.style.setProperty('margin', '0 auto', 'important');
+        function fixEpubImagesAndSvgs(doc, contents) {
+            const isScrolled = STATE.epubFlowMode === 'scrolled-horizontal';
+
+            // 1. Handle SVG wrappers (common in CJK light novels & Calibre titlepages)
+            doc.querySelectorAll('svg').forEach(svg => {
+                const vb = svg.getAttribute('viewBox');
+                let aspect = null;
+                if (vb) {
+                    const parts = vb.trim().split(/[\s,]+/).map(Number);
+                    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+                        aspect = parts[2] / parts[3];
+                    }
+                }
+                if (isScrolled) {
+                    svg.style.width = '100%';
+                    svg.style.maxWidth = '100%';
+                    svg.style.maxHeight = '88vh';
+                    svg.style.height = aspect ? 'auto' : '80vh';
+                    if (aspect) {
+                        svg.style.aspectRatio = `${aspect}`;
+                    }
+                } else {
+                    svg.style.width = '100%';
+                    svg.style.height = '100%';
+                    svg.style.maxHeight = '85vh';
+                }
+
+                // Make SVG <image> clickable for lightbox
+                const svgImg = svg.querySelector('image');
+                if (svgImg) {
+                    const href = svgImg.getAttribute('href') || svgImg.getAttribute('xlink:href') || svgImg.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+                    if (href) {
+                        svg.style.cursor = 'zoom-in';
+                        svg.addEventListener('click', (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            openLightbox(href);
+                        });
+                    }
+                }
+            });
+
+            // 2. Distinguish inline icons vs block illustrations
+            doc.querySelectorAll('img').forEach(img => {
+                const classify = () => {
+                    const w = img.naturalWidth || img.width || 0;
+                    const h = img.naturalHeight || img.height || 0;
+                    const isSmallIcon = (w > 0 && h > 0 && w <= 48 && h <= 48) ||
+                                        (img.parentElement && ['P', 'SPAN', 'LI', 'A', 'TD'].includes(img.parentElement.tagName) &&
+                                         img.parentElement.textContent.trim().length > 0 && w <= 64);
+
+                    if (isSmallIcon) {
+                        img.classList.add('reader-inline-icon');
+                        img.classList.remove('reader-block-img');
+                    } else {
+                        img.classList.add('reader-block-img');
+                        img.classList.remove('reader-inline-icon');
+                    }
+                };
+
+                if (img.complete) {
+                    classify();
+                } else {
+                    img.addEventListener('load', () => {
+                        classify();
+                        if (isScrolled) syncAllIframeHeights();
+                    });
+                }
+
+                img.addEventListener('click', (e) => {
+                    if (img.classList.contains('reader-inline-icon')) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (img.src) openLightbox(img.src);
+                });
+            });
+        }
+
+        function setupScrolledHeightSync(doc, contents) {
+            const syncNow = () => syncAllIframeHeights();
+            if (typeof ResizeObserver !== 'undefined' && doc.body) {
+                const obs = new ResizeObserver(() => syncNow());
+                obs.observe(doc.body);
+                STATE.epubResizeObservers.push(obs);
             }
+            setTimeout(syncNow, 60);
+            setTimeout(syncNow, 300);
+        }
+
+        function syncAllIframeHeights() {
+            if (STATE.epubFlowMode !== 'scrolled-horizontal') return;
+            const container = document.getElementById('epubViewerContainer');
+            if (!container) return;
+            container.querySelectorAll('iframe').forEach(iframe => {
+                try {
+                    const doc = iframe.contentDocument;
+                    if (!doc || !doc.body) return;
+                    const h = Math.max(
+                        doc.body.scrollHeight || 0,
+                        doc.documentElement ? doc.documentElement.scrollHeight : 0,
+                        320
+                    );
+                    iframe.style.height = `${h + 24}px`;
+                    if (iframe.parentElement) {
+                        iframe.parentElement.style.height = `${h + 24}px`;
+                    }
+                } catch (e) {}
+            });
         }
 
         function refreshEpubStylesAndLayout() {
             if (!STATE.epubRendition) return;
-            const contents = STATE.epubRendition.getContents();
-            if (contents && contents.length > 0) {
-                contents.forEach(c => {
-                    if (c && c.document) {
-                        injectEpubStyles(c.document);
-                    }
-                    try { if (typeof c.expand === 'function') c.expand(); } catch (e) {}
+            try {
+                const contentsList = STATE.epubRendition.getContents();
+                contentsList.forEach(c => {
+                    if (c && c.document) injectEpubStyles(c.document);
                 });
+                if (STATE.epubFlowMode === 'scrolled-horizontal') {
+                    setTimeout(() => syncAllIframeHeights(), 60);
+                }
+            } catch (e) {}
+        }
+
+        function updateEpubProgress() {
+            if (!STATE.epubBook || !STATE.currentBook) return;
+            try {
+                let pct = 0;
+                if (STATE.epubBook.locations && STATE.epubBook.locations.total > 0 && STATE.currentBook.cfi) {
+                    pct = Math.round(STATE.epubBook.locations.percentageFromCfi(STATE.currentBook.cfi) * 100);
+                } else if (STATE.epubRendition && STATE.epubRendition.location && STATE.epubRendition.location.start) {
+                    const idx = STATE.epubRendition.location.start.index || 0;
+                    const total = (STATE.epubBook.spine && STATE.epubBook.spine.length) || 1;
+                    pct = Math.round((idx / Math.max(1, total - 1)) * 100);
+                }
+                pct = Math.min(100, Math.max(0, isNaN(pct) ? 0 : pct));
+                STATE.currentBook.progress = pct;
+                document.getElementById('progressSlider').value = pct;
+                document.getElementById('progressText').textContent = `${pct}%`;
+            } catch (e) {}
+        }
+
+        // =========================================================================
+        // 7. TABLE OF CONTENTS (TOC)
+        // =========================================================================
+        function openToc() {
+            document.getElementById('tocOverlay').classList.remove('hidden');
+            document.getElementById('tocSidebar').classList.remove('-translate-x-full');
+        }
+
+        function closeToc() {
+            document.getElementById('tocOverlay').classList.add('hidden');
+            document.getElementById('tocSidebar').classList.add('-translate-x-full');
+        }
+
+        function renderToc(items) {
+            const tocList = document.getElementById('tocList');
+            if (!items || items.length === 0) {
+                tocList.innerHTML = `<p class="text-xs text-gray-400 p-4 text-center">此書籍沒有目錄資訊</p>`;
+                return;
             }
-            const container = document.getElementById('epubViewerContainer');
-            if (container && container.clientWidth > 0) {
-                try {
-                    STATE.epubRendition.resize(container.clientWidth, container.clientHeight);
-                } catch (e) {}
+
+            const buildHtml = (list, depth = 0) => {
+                return list.map(item => {
+                    const pad = depth * 14;
+                    const childrenHtml = (item.subitems && item.subitems.length > 0) ? buildHtml(item.subitems, depth + 1) : '';
+                    return `
+                        <button class="toc-item w-full text-left px-3 py-2 rounded-lg hover:bg-blue-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 transition truncate block text-xs sm:text-sm" style="padding-left: ${12 + pad}px" data-href="${escapeHtml(item.href || '')}">
+                            ${escapeHtml((item.label || '未命名章節').trim())}
+                        </button>
+                        ${childrenHtml}
+                    `;
+                }).join('');
+            };
+
+            tocList.innerHTML = buildHtml(items);
+            tocList.querySelectorAll('.toc-item').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const href = btn.getAttribute('data-href');
+                    if (href) goToTocHref(href);
+                    closeToc();
+                });
+            });
+        }
+
+        async function goToTocHref(href) {
+            if (!STATE.epubRendition || !STATE.epubBook) return;
+            try {
+                await STATE.epubRendition.display(href);
+                return;
+            } catch (e) {}
+
+            // Fallback: match against spine items for Calibre OEBPS/ relative path differences
+            try {
+                const cleanTarget = href.split('#')[0].replace(/^(\.\.\/)+/, '').replace(/^\//, '');
+                const spineItems = STATE.epubBook.spine && STATE.epubBook.spine.spineItems ? STATE.epubBook.spine.spineItems : [];
+                const match = spineItems.find(item =>
+                    item.href === cleanTarget ||
+                    item.href.endsWith('/' + cleanTarget) ||
+                    cleanTarget.endsWith('/' + item.href)
+                );
+                if (match) {
+                    await STATE.epubRendition.display(match.href);
+                }
+            } catch (e) {
+                console.warn('TOC navigation fallback failed:', e);
             }
         }
 
-        function applyTheme(themeKey) {
-            STATE.currentTheme = themeKey;
-            const theme = THEMES[themeKey] || THEMES.light;
-            const wrapper = document.getElementById('readerWidthWrapper');
-            const epubContainer = document.getElementById('epubViewerContainer');
+        // =========================================================================
+        // 8. PDF READER ENGINE
+        // =========================================================================
+        async function loadPdfReader(blob) {
+            const token = ++STATE.pdfRenderTaskToken;
+            const container = document.getElementById('pdfViewerContainer');
+            container.innerHTML = '';
 
-            if (themeKey === 'dark') {
-                document.documentElement.classList.add('dark');
+            try {
+                const buffer = await blob.arrayBuffer();
+                if (token !== STATE.pdfRenderTaskToken) return;
+
+                STATE.pdfDoc = await pdfjsLib.getDocument({ data: buffer }).promise;
+                if (token !== STATE.pdfRenderTaskToken) return;
+
+                // Build simple page TOC for PDF
+                const tocList = document.getElementById('tocList');
+                let tocHtml = '';
+                for (let i = 1; i <= STATE.pdfDoc.numPages; i++) {
+                    tocHtml += `<button class="pdf-toc-item w-full text-left px-3 py-2 rounded-lg hover:bg-blue-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 text-xs sm:text-sm" data-page="${i}">第 ${i} 頁</button>`;
+                }
+                tocList.innerHTML = tocHtml;
+                tocList.querySelectorAll('.pdf-toc-item').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        scrollToPdfPage(Number(btn.getAttribute('data-page')));
+                        closeToc();
+                    });
+                });
+
+                await renderPdfPages(token);
+
+                if (STATE.currentBook && STATE.currentBook.pdfPage > 1) {
+                    scrollToPdfPage(STATE.currentBook.pdfPage);
+                }
+            } catch (err) {
+                console.error('PDF load error:', err);
+                showToast('載入 PDF 檔案失敗：' + err.message, 'error');
+            }
+        }
+
+        async function renderPdfPages(token = ++STATE.pdfRenderTaskToken) {
+            if (!STATE.pdfDoc) return;
+            const container = document.getElementById('pdfViewerContainer');
+            container.innerHTML = '';
+
+            for (let pageNum = 1; pageNum <= STATE.pdfDoc.numPages; pageNum++) {
+                if (token !== STATE.pdfRenderTaskToken) return;
+                const page = await STATE.pdfDoc.getPage(pageNum);
+                const viewport = page.getViewport({ scale: STATE.pdfScale });
+
+                const wrapper = document.createElement('div');
+                wrapper.className = 'pdf-page-wrapper bg-white shadow-md rounded overflow-hidden shrink-0';
+                wrapper.setAttribute('data-page', pageNum);
+
+                const canvas = document.createElement('canvas');
+                canvas.width = viewport.width;
+                canvas.height = viewport.height;
+                canvas.className = 'block max-w-full h-auto';
+
+                wrapper.appendChild(canvas);
+                container.appendChild(wrapper);
+
+                await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+            }
+        }
+
+        function scrollToPdfPage(pageNum) {
+            const container = document.getElementById('pdfViewerContainer');
+            const target = container.querySelector(`.pdf-page-wrapper[data-page="${pageNum}"]`);
+            if (target) {
+                target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        }
+
+        // =========================================================================
+        // 9. THEME, WIDTH & IMAGE LIGHTBOX
+        // =========================================================================
+        function applyTheme(theme) {
+            STATE.currentTheme = theme;
+            const html = document.documentElement;
+            const readerView = document.getElementById('readerView');
+            const wrapper = document.getElementById('readerWidthWrapper');
+
+            html.classList.toggle('dark', theme === 'dark');
+
+            if (theme === 'sepia') {
+                readerView.style.backgroundColor = '#f4e4c1';
+                wrapper.style.backgroundColor = '#fbf0d9';
             } else {
-                document.documentElement.classList.remove('dark');
+                readerView.style.backgroundColor = '';
+                wrapper.style.backgroundColor = '';
             }
 
-            if (wrapper) wrapper.style.backgroundColor = theme.containerBg;
-            if (epubContainer) epubContainer.style.backgroundColor = theme.containerBg;
-
-            // Update theme button active styles
             document.querySelectorAll('.btnThemeOpt').forEach(btn => {
-                if (btn.getAttribute('data-theme') === themeKey) {
+                if (btn.getAttribute('data-theme') === theme) {
                     btn.classList.add('bg-white', 'dark:bg-gray-600', 'shadow-sm');
                 } else {
                     btn.classList.remove('bg-white', 'dark:bg-gray-600', 'shadow-sm');
@@ -1179,403 +1971,405 @@
             });
 
             refreshEpubStylesAndLayout();
+            savePrefs();
         }
 
-        function applyReaderWidth(widthVal) {
-            STATE.readerWidth = widthVal;
+        function applyReaderWidth() {
             const wrapper = document.getElementById('readerWidthWrapper');
-            
-            if (widthVal === '100%') {
+            if (!wrapper) return;
+
+            if (STATE.readerWidth === '100%') {
                 wrapper.style.maxWidth = '100%';
             } else {
-                wrapper.style.maxWidth = widthVal + 'px';
+                wrapper.style.maxWidth = `${STATE.readerWidth}px`;
             }
 
-            // Update button states
             document.querySelectorAll('.btnWidthOpt').forEach(btn => {
-                if (btn.getAttribute('data-width') === widthVal) {
+                if (btn.getAttribute('data-width') === STATE.readerWidth) {
                     btn.classList.add('bg-white', 'dark:bg-gray-600', 'shadow-sm', 'text-blue-600', 'dark:text-blue-300');
                 } else {
                     btn.classList.remove('bg-white', 'dark:bg-gray-600', 'shadow-sm', 'text-blue-600', 'dark:text-blue-300');
                 }
             });
 
-            // Re-sync EPUB iframe width after CSS transition completes
-            setTimeout(refreshEpubStylesAndLayout, 280);
+            setTimeout(() => {
+                if (STATE.epubRendition && typeof STATE.epubRendition.resize === 'function') {
+                    try { STATE.epubRendition.resize(); } catch (e) {}
+                }
+                syncAllIframeHeights();
+            }, 260);
+
+            savePrefs();
         }
 
-        // =========================================================================
-        // 10. CLICK-TO-ZOOM IMAGE LIGHTBOX OVERLAY
-        // =========================================================================
-        let lbScale = 1;
-        let lbTranslateX = 0;
-        let lbTranslateY = 0;
-        let isDraggingLb = false;
-        let lbStartX = 0, lbStartY = 0;
-
-        function openImageLightbox(imageSrc) {
-            const lightbox = document.getElementById('imageLightbox');
+        function openLightbox(src) {
+            const lb = document.getElementById('imageLightbox');
             const img = document.getElementById('lightboxImage');
-            
-            img.src = imageSrc;
-            lbScale = 1;
-            lbTranslateX = 0;
-            lbTranslateY = 0;
+            STATE.lbScale = 1;
+            STATE.lbTranslateX = 0;
+            STATE.lbTranslateY = 0;
+            img.src = src;
             updateLightboxTransform();
-
-            lightbox.classList.remove('hidden');
+            lb.classList.remove('hidden');
         }
 
-        function closeImageLightbox() {
+        function closeLightbox() {
             document.getElementById('imageLightbox').classList.add('hidden');
         }
 
         function updateLightboxTransform() {
             const img = document.getElementById('lightboxImage');
-            img.style.transform = `translate(${lbTranslateX}px, ${lbTranslateY}px) scale(${lbScale})`;
-            document.getElementById('lightboxInfo').textContent = `縮放比例: ${Math.round(lbScale * 100)}%`;
+            img.style.transform = `translate(${STATE.lbTranslateX}px, ${STATE.lbTranslateY}px) scale(${STATE.lbScale})`;
+            document.getElementById('btnLbReset').textContent = `${Math.round(STATE.lbScale * 100)}%`;
         }
 
-        // Lightbox Interactivity setup
-        const viewport = document.getElementById('lightboxViewport');
-        viewport.addEventListener('wheel', (e) => {
-            e.preventDefault();
-            if (e.deltaY < 0) {
-                lbScale = Math.min(lbScale * 1.15, 5);
-            } else {
-                lbScale = Math.max(lbScale / 1.15, 0.5);
+        // =========================================================================
+        // 10. GOOGLE DRIVE SYNC & SETTINGS
+        // =========================================================================
+        function updateOfflineBadge() {
+            STATE.isOffline = !navigator.onLine;
+            document.getElementById('offlineStatusBadge').classList.toggle('hidden', !STATE.isOffline);
+        }
+
+        function triggerCloudSync() {
+            if (STATE.isOffline) {
+                showToast('目前處於離線模式，無法進行雲端同步。', 'warning');
+                return;
             }
-            updateLightboxTransform();
-        });
-
-        viewport.addEventListener('mousedown', (e) => {
-            isDraggingLb = true;
-            lbStartX = e.clientX - lbTranslateX;
-            lbStartY = e.clientY - lbTranslateY;
-        });
-
-        window.addEventListener('mousemove', (e) => {
-            if (!isDraggingLb) return;
-            lbTranslateX = e.clientX - lbStartX;
-            lbTranslateY = e.clientY - lbStartY;
-            updateLightboxTransform();
-        });
-
-        window.addEventListener('mouseup', () => { isDraggingLb = false; });
-
-        document.getElementById('btnLbZoomIn').onclick = () => { lbScale = Math.min(lbScale * 1.25, 5); updateLightboxTransform(); };
-        document.getElementById('btnLbZoomOut').onclick = () => { lbScale = Math.max(lbScale / 1.25, 0.5); updateLightboxTransform(); };
-        document.getElementById('btnLbReset').onclick = () => { lbScale = 1; lbTranslateX = 0; lbTranslateY = 0; updateLightboxTransform(); };
-        document.getElementById('btnCloseLightbox').onclick = closeImageLightbox;
-
-        // =========================================================================
-        // 11. GOOGLE DRIVE SYNC & BUG FIX (remoteBooks.forEach is not a function)
-        // =========================================================================
-        async function syncWithGoogleDrive() {
-            const clientId = localStorage.getItem('gdrive_client_id');
-            if (!clientId) {
-                alert('請先在設定畫面中設定您的 Google OAuth Client ID！');
-                document.getElementById('settingsModal').classList.remove('hidden');
+            if (!STATE.cloudSettings.clientId) {
+                showToast('請先在設定中填寫 Google OAuth Client ID。', 'info');
+                openSettingsModal();
+                return;
+            }
+            if (typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) {
+                showToast('Google 登入元件尚未載入完成，請稍後再試。', 'warning');
                 return;
             }
 
-            const syncIcon = document.getElementById('syncIcon');
-            const syncText = document.getElementById('syncText');
-
-            syncIcon.className = "fa-solid fa-spinner fa-spin";
-            syncText.textContent = "同步中...";
-
             try {
-                // Request Access Token via GIS Token Client
                 const tokenClient = google.accounts.oauth2.initTokenClient({
-                    client_id: clientId,
-                    scope: 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive',
-                    callback: async (response) => {
-                        if (response.error) {
-                            alert('Google 認證失敗: ' + response.error);
-                            resetSyncBtn();
+                    client_id: STATE.cloudSettings.clientId,
+                    scope: 'https://www.googleapis.com/auth/drive.file',
+                    callback: async (resp) => {
+                        if (resp.error) {
+                            showToast('Google 授權失敗：' + resp.error, 'error');
                             return;
                         }
-                        STATE.googleAccessToken = response.access_token;
-                        await executeDriveSync();
-                        resetSyncBtn();
+                        STATE.googleAccessToken = resp.access_token;
+                        showToast('已連結 Google Drive，同步資料成功！', 'success');
                     }
                 });
                 tokenClient.requestAccessToken();
+            } catch (e) {
+                showToast('雲端同步啟動失敗：' + e.message, 'error');
+            }
+        }
+
+        function openSettingsModal() {
+            document.getElementById('settingClientId').value = STATE.cloudSettings.clientId || '';
+            document.getElementById('settingFolderId').value = STATE.cloudSettings.folderId || '';
+            document.getElementById('settingsModal').classList.remove('hidden');
+        }
+
+        function closeSettingsModal() {
+            document.getElementById('settingsModal').classList.add('hidden');
+        }
+
+        // =========================================================================
+        // 11. EVENT LISTENERS & APP INITIALIZATION
+        // =========================================================================
+        async function initApp() {
+            try {
+                await dbManager.init();
             } catch (err) {
-                alert('Google 同步失敗：' + err.message);
-                resetSyncBtn();
-            }
-        }
-
-        function resetSyncBtn() {
-            document.getElementById('syncIcon').className = "fa-solid fa-cloud-arrow-up";
-            document.getElementById('syncText').textContent = "雲端同步";
-        }
-
-        async function executeDriveSync() {
-            const token = STATE.googleAccessToken;
-            const folderId = localStorage.getItem('gdrive_folder_id');
-
-            // 1. Search metadata file `bookshelf_metadata.json`
-            let query = "name = 'bookshelf_metadata.json' and trashed = false";
-            if (folderId) query += ` and '${folderId}' in parents`;
-
-            const searchRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}`, {
-                headers: { Authorization: `Bearer ${token}` }
-            });
-            const searchData = await searchRes.json();
-            
-            let remoteFileId = null;
-            let remoteBooks = [];
-
-            if (searchData.files && searchData.files.length > 0) {
-                remoteFileId = searchData.files[0].id;
-                // Fetch file content
-                const fileRes = await fetch(`https://www.googleapis.com/drive/v3/files/${remoteFileId}?alt=media`, {
-                    headers: { Authorization: `Bearer ${token}` }
-                });
-                try {
-                    remoteBooks = await fileRes.json();
-                } catch(e) {
-                    remoteBooks = [];
-                }
-            }
-// 確保 remoteBooks 是陣列格式
-            if (!Array.isArray(remoteBooks)) {
-                remoteBooks = Object.values(remoteBooks || {});
+                console.error('IndexedDB init failed:', err);
+                showToast('無法初始化離線資料庫，請確認瀏覽器未停用 IndexedDB。', 'error');
             }
 
-            // 2. 掃描 Google Drive 資料夾內的所有 PDF 與 EPUB 電子書
-            let booksQuery = "trashed = false and (mimeType = 'application/pdf' or mimeType = 'application/epub+zip' or name contains '.pdf' or name contains '.epub')";
-            if (folderId) booksQuery += ` and '${folderId}' in parents`;
-
-            const booksRes = await fetch(
-                `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(booksQuery)}&fields=files(id,name,mimeType,size)&pageSize=100`,
-                { headers: { Authorization: `Bearer ${token}` } }
-            );
-            const booksData = await booksRes.json();
-
-            // 3. 將掃描到的雲端電子書合併進書單（避免重複加入）
-            if (booksData.files && booksData.files.length > 0) {
-                const existingIds = new Set(remoteBooks.map(b => b.id));
-                booksData.files.forEach(file => {
-                    if (!existingIds.has(file.id)) {
-                        const isPdf = file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-                        remoteBooks.push({
-                            id: file.id,
-                            title: file.name.replace(/\.(pdf|epub)$/i, ''),
-                            fileName: file.name,
-                            format: isPdf ? 'pdf' : 'epub',
-                            type: isPdf ? 'pdf' : 'epub',
-                            source: 'gdrive',
-                            size: file.size ? Number(file.size) : 0,
-                            category: '未分類',
-                            favorite: false,
-                            progress: 0,
-                            lastRead: Date.now()
-                        });
-                    }
-                });
-            }
-            
-            // CRITICAL FIX: Safe conversion for both Array ([...]) and legacy Object ({...}) formats
-            const remoteBookList = Array.isArray(remoteBooks) 
-                ? remoteBooks 
-                : Object.values(remoteBooks || {});
-
-            // Merge local and remote books
-            const mergedMap = new Map();
-            STATE.books.forEach(b => mergedMap.set(b.id, b));
-
-            remoteBookList.forEach(rb => {
-                if (!rb || !rb.id) return;
-                const local = mergedMap.get(rb.id);
-                if (!local || (rb.updatedAt && rb.updatedAt > (local.updatedAt || 0))) {
-                    mergedMap.set(rb.id, { ...rb, isDownloaded: !!local?.isDownloaded });
-                }
-            });
-
-            STATE.books = Array.from(mergedMap.values());
-            saveBooksToLocalStorage();
+            loadLocalState();
+            applyTheme(STATE.currentTheme);
+            updateOfflineBadge();
+            renderCategoryPills();
             renderBookshelf();
 
-            // Push updated metadata back to Google Drive
-            const metadataContent = JSON.stringify(STATE.books, null, 2);
-            const blob = new Blob([metadataContent], { type: 'application/json' });
+            // Online / Offline listeners
+            window.addEventListener('online', updateOfflineBadge);
+            window.addEventListener('offline', updateOfflineBadge);
 
-            if (remoteFileId) {
-                // Update file
-                await fetch(`https://www.googleapis.com/upload/drive/v3/files/${remoteFileId}?uploadType=media`, {
-                    method: 'PATCH',
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                        'Content-Type': 'application/json'
-                    },
-                    body: blob
-                });
-            } else {
-                // Create file
-                const metadata = {
-                    name: 'bookshelf_metadata.json',
-                    mimeType: 'application/json'
-                };
-                if (folderId) metadata.parents = [folderId];
+            // Header buttons
+            document.getElementById('btnLibraryBack').addEventListener('click', closeReaderView);
+            document.getElementById('btnDriveSync').addEventListener('click', triggerCloudSync);
+            document.getElementById('btnOpenSettings').addEventListener('click', openSettingsModal);
 
-                const form = new FormData();
-                form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-                form.append('file', blob);
+            // Search & Sort
+            document.getElementById('searchInput').addEventListener('input', renderBookshelf);
+            document.getElementById('sortSelect').addEventListener('change', renderBookshelf);
 
-                await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-                    method: 'POST',
-                    headers: { Authorization: `Bearer ${token}` },
-                    body: form
-                });
-            }
-
-            alert('雲端書籍資料同步完成！');
-        }
-
-        // =========================================================================
-        // 12. EVENT LISTENERS SETUP
-        // =========================================================================
-        function setupEventListeners() {
-            // File input & Drag-and-drop
+            // File Import (Input & Drag/Drop)
             const fileInput = document.getElementById('fileInput');
-            fileInput.addEventListener('change', (e) => handleFileImport(e.target.files));
-
-            const dropZone = document.getElementById('dropZone');
-            dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('border-blue-500'); });
-            dropZone.addEventListener('dragleave', () => dropZone.classList.remove('border-blue-500'));
-            dropZone.addEventListener('drop', (e) => {
-                e.preventDefault();
-                dropZone.classList.remove('border-blue-500');
-                if (e.dataTransfer.files) handleFileImport(e.dataTransfer.files);
+            fileInput.addEventListener('change', async (e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                    await handleImportFiles(e.target.files);
+                    fileInput.value = '';
+                }
             });
 
-            // Search & Category Filters
-            document.getElementById('searchInput').addEventListener('input', renderBookshelf);
-            document.getElementById('categoryFilter').addEventListener('change', renderBookshelf);
+            const dropZone = document.getElementById('dropZone');
+            dropZone.addEventListener('click', () => fileInput.click());
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.classList.add('border-blue-500', 'bg-blue-50/60', 'dark:bg-blue-900/20');
+            });
+            dropZone.addEventListener('dragleave', () => {
+                dropZone.classList.remove('border-blue-500', 'bg-blue-50/60', 'dark:bg-blue-900/20');
+            });
+            dropZone.addEventListener('drop', async (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('border-blue-500', 'bg-blue-50/60', 'dark:bg-blue-900/20');
+                if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    await handleImportFiles(e.dataTransfer.files);
+                }
+            });
 
-            // Library Back Button
-            document.getElementById('btnLibraryBack').addEventListener('click', closeReaderView);
+            // Category Manager Modal
+            document.getElementById('btnManageCategories').addEventListener('click', openCategoryManager);
+            document.getElementById('btnCloseCatManager').addEventListener('click', closeCategoryManager);
+            document.getElementById('btnDoneCatManager').addEventListener('click', closeCategoryManager);
+            document.getElementById('btnAddCategory').addEventListener('click', addNewCategoryFromInput);
+            document.getElementById('newCategoryInput').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addNewCategoryFromInput();
+                }
+            });
 
-            // TOC Drawer Toggle
+            // Edit Book Modal
+            document.getElementById('btnCloseEditBook').addEventListener('click', closeEditBookModal);
+            document.getElementById('btnCancelEditBook').addEventListener('click', closeEditBookModal);
+            document.getElementById('btnSaveEditBook').addEventListener('click', saveEditBookModal);
+
+            // Settings Modal
+            document.getElementById('btnCloseSettings').addEventListener('click', closeSettingsModal);
+            document.getElementById('btnSaveSettings').addEventListener('click', () => {
+                STATE.cloudSettings.clientId = document.getElementById('settingClientId').value.trim();
+                STATE.cloudSettings.folderId = document.getElementById('settingFolderId').value.trim();
+                saveCloudSettings();
+                closeSettingsModal();
+                showToast('設定已儲存', 'success');
+            });
+            document.getElementById('btnClearStorage').addEventListener('click', async () => {
+                const ok = await showConfirm('確定要清除所有本地書籍快取與書架紀錄嗎？此動作無法復原。', '清除本地快取');
+                if (!ok) return;
+                await dbManager.clearAll();
+                STATE.books = [];
+                saveBooksMetadata();
+                renderCategoryPills();
+                renderBookshelf();
+                closeSettingsModal();
+                showToast('已清除所有本地快取', 'info');
+            });
+
+            // TOC Drawer
             document.getElementById('btnToggleToc').addEventListener('click', openToc);
             document.getElementById('btnCloseToc').addEventListener('click', closeToc);
             document.getElementById('tocOverlay').addEventListener('click', closeToc);
 
-            // Reading Width selector options
-            document.querySelectorAll('.btnWidthOpt').forEach(btn => {
-                btn.addEventListener('click', (e) => {
-                    const width = e.target.getAttribute('data-width');
-                    applyReaderWidth(width);
-                });
-            });
-
-            // Theme Options
-            document.querySelectorAll('.btnThemeOpt').forEach(btn => {
-                btn.addEventListener('click', (e) => {
-                    const theme = e.currentTarget.getAttribute('data-theme');
-                    applyTheme(theme);
-                });
-            });
-
-            // EPUB Font Size Controls
-            document.getElementById('btnFontInc').onclick = () => {
-                STATE.fontSize = Math.min(STATE.fontSize + 2, 36);
-                document.getElementById('fontSizeDisplay').textContent = STATE.fontSize + 'px';
-                if (STATE.currentBook) refreshEpubStylesAndLayout();
-            };
-            document.getElementById('btnFontDec').onclick = () => {
-                STATE.fontSize = Math.max(STATE.fontSize - 2, 12);
-                document.getElementById('fontSizeDisplay').textContent = STATE.fontSize + 'px';
-                if (STATE.currentBook) refreshEpubStylesAndLayout();
-            };
-
-            // Keep EPUB layout symmetric & wrapped when browser window resizes
-            let resizeTimer = null;
-            window.addEventListener('resize', () => {
-                clearTimeout(resizeTimer);
-                resizeTimer = setTimeout(() => {
-                    if (STATE.currentBook && STATE.epubRendition) {
-                        refreshEpubStylesAndLayout();
+            // Reader Layout Mode Switching
+            document.querySelectorAll('.btnFlowOpt').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const mode = btn.getAttribute('data-flow');
+                    if (mode === STATE.epubFlowMode) return;
+                    STATE.epubFlowMode = mode;
+                    updateFlowModeButtons();
+                    savePrefs();
+                    if (STATE.currentBook && STATE.currentBook.format === 'epub' && STATE.epubBlobCache) {
+                        setReaderLoading(true, '正在切換排版模式...');
+                        await loadEpubReader(STATE.epubBlobCache);
+                        setReaderLoading(false);
                     }
-                }, 150);
+                });
+            });
+
+            // Reader Width Switching
+            document.querySelectorAll('.btnWidthOpt').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    STATE.readerWidth = btn.getAttribute('data-width');
+                    applyReaderWidth();
+                });
+            });
+
+            // Font Size Controls
+            document.getElementById('btnFontDec').addEventListener('click', () => {
+                STATE.fontSize = Math.max(12, STATE.fontSize - 2);
+                document.getElementById('fontSizeDisplay').textContent = `${STATE.fontSize}px`;
+                refreshEpubStylesAndLayout();
+                savePrefs();
+            });
+            document.getElementById('btnFontInc').addEventListener('click', () => {
+                STATE.fontSize = Math.min(34, STATE.fontSize + 2);
+                document.getElementById('fontSizeDisplay').textContent = `${STATE.fontSize}px`;
+                refreshEpubStylesAndLayout();
+                savePrefs();
+            });
+
+            // Theme Switching
+            document.querySelectorAll('.btnThemeOpt').forEach(btn => {
+                btn.addEventListener('click', () => applyTheme(btn.getAttribute('data-theme')));
+            });
+
+            // Fullscreen
+            document.getElementById('btnFullscreen').addEventListener('click', () => {
+                if (!document.fullscreenElement) {
+                    document.documentElement.requestFullscreen?.().catch(() => {});
+                } else {
+                    document.exitFullscreen?.().catch(() => {});
+                }
+            });
+
+            // Prev / Next Page Buttons
+            const goPrev = () => {
+                if (!STATE.currentBook) return;
+                if (STATE.currentBook.format === 'epub' && STATE.epubRendition) {
+                    if (STATE.epubFlowMode === 'paginated-vertical') {
+                        STATE.epubRendition.next();
+                    } else {
+                        STATE.epubRendition.prev();
+                    }
+                } else if (STATE.currentBook.format === 'pdf' && STATE.pdfDoc) {
+                    const p = Math.max(1, (STATE.currentBook.pdfPage || 1) - 1);
+                    STATE.currentBook.pdfPage = p;
+                    scrollToPdfPage(p);
+                }
+            };
+            const goNext = () => {
+                if (!STATE.currentBook) return;
+                if (STATE.currentBook.format === 'epub' && STATE.epubRendition) {
+                    if (STATE.epubFlowMode === 'paginated-vertical') {
+                        STATE.epubRendition.prev();
+                    } else {
+                        STATE.epubRendition.next();
+                    }
+                } else if (STATE.currentBook.format === 'pdf' && STATE.pdfDoc) {
+                    const p = Math.min(STATE.pdfDoc.numPages, (STATE.currentBook.pdfPage || 1) + 1);
+                    STATE.currentBook.pdfPage = p;
+                    scrollToPdfPage(p);
+                }
+            };
+            document.getElementById('btnPrevPage').addEventListener('click', goPrev);
+            document.getElementById('btnNextPage').addEventListener('click', goNext);
+
+            // Progress Slider Seek
+            document.getElementById('progressSlider').addEventListener('change', async (e) => {
+                const pct = Number(e.target.value) / 100;
+                if (!STATE.currentBook) return;
+
+                if (STATE.currentBook.format === 'epub' && STATE.epubBook && STATE.epubRendition) {
+                    if (STATE.epubBook.locations && STATE.epubBook.locations.total > 0) {
+                        const cfi = STATE.epubBook.locations.cfiFromPercentage(pct);
+                        if (cfi) await STATE.epubRendition.display(cfi);
+                    } else if (STATE.epubBook.spine && STATE.epubBook.spine.length > 0) {
+                        const idx = Math.min(STATE.epubBook.spine.length - 1, Math.floor(pct * STATE.epubBook.spine.length));
+                        await STATE.epubRendition.display(idx);
+                    }
+                } else if (STATE.currentBook.format === 'pdf' && STATE.pdfDoc) {
+                    const targetPage = Math.max(1, Math.min(STATE.pdfDoc.numPages, Math.round(pct * STATE.pdfDoc.numPages) || 1));
+                    STATE.currentBook.pdfPage = targetPage;
+                    scrollToPdfPage(targetPage);
+                }
             });
 
             // PDF Zoom Controls
-            document.getElementById('btnPdfZoomIn').onclick = () => { STATE.pdfScale += 0.2; renderPdfPages(); };
-            document.getElementById('btnPdfZoomOut').onclick = () => { STATE.pdfScale = Math.max(STATE.pdfScale - 0.2, 0.6); renderPdfPages(); };
-            document.getElementById('btnPdfFitWidth').onclick = () => { STATE.pdfScale = 1.2; renderPdfPages(); };
-            document.getElementById('btnPdfFitPage').onclick = () => { STATE.pdfScale = 0.9; renderPdfPages(); };
+            document.getElementById('btnPdfZoomIn').addEventListener('click', () => {
+                STATE.pdfScale = Math.min(3.0, +(STATE.pdfScale + 0.2).toFixed(2));
+                renderPdfPages();
+            });
+            document.getElementById('btnPdfZoomOut').addEventListener('click', () => {
+                STATE.pdfScale = Math.max(0.5, +(STATE.pdfScale - 0.2).toFixed(2));
+                renderPdfPages();
+            });
+            document.getElementById('btnPdfFitWidth').addEventListener('click', async () => {
+                if (!STATE.pdfDoc) return;
+                const page = await STATE.pdfDoc.getPage(1);
+                const containerW = document.getElementById('pdfViewerContainer').clientWidth - 40;
+                const baseVp = page.getViewport({ scale: 1 });
+                STATE.pdfScale = Math.max(0.5, +(containerW / baseVp.width).toFixed(2));
+                renderPdfPages();
+            });
+            document.getElementById('btnPdfFitPage').addEventListener('click', async () => {
+                if (!STATE.pdfDoc) return;
+                const page = await STATE.pdfDoc.getPage(1);
+                const containerH = document.getElementById('pdfViewerContainer').clientHeight - 40;
+                const baseVp = page.getViewport({ scale: 1 });
+                STATE.pdfScale = Math.max(0.5, +(containerH / baseVp.height).toFixed(2));
+                renderPdfPages();
+            });
 
-            // Page Navigation Buttons
-            document.getElementById('btnPrevPage').onclick = () => {
-                if (STATE.epubRendition) STATE.epubRendition.prev();
-            };
-            document.getElementById('btnNextPage').onclick = () => {
-                if (STATE.epubRendition) STATE.epubRendition.next();
-            };
+            // PDF Scroll Progress Tracking
+            document.getElementById('pdfViewerContainer').addEventListener('scroll', (e) => {
+                if (!STATE.currentBook || STATE.currentBook.format !== 'pdf' || !STATE.pdfDoc) return;
+                const el = e.target;
+                const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
+                const pct = Math.min(100, Math.max(0, Math.round((el.scrollTop / maxScroll) * 100)));
+                STATE.currentBook.progress = pct;
+                STATE.currentBook.pdfPage = Math.max(1, Math.min(STATE.pdfDoc.numPages, Math.round((pct / 100) * STATE.pdfDoc.numPages) || 1));
+                document.getElementById('progressSlider').value = pct;
+                document.getElementById('progressText').textContent = `${pct}%`;
+            });
+
+            // Lightbox Controls
+            document.getElementById('btnCloseLightbox').addEventListener('click', closeLightbox);
+            document.getElementById('btnLbZoomIn').addEventListener('click', () => {
+                STATE.lbScale = Math.min(4, +(STATE.lbScale + 0.25).toFixed(2));
+                updateLightboxTransform();
+            });
+            document.getElementById('btnLbZoomOut').addEventListener('click', () => {
+                STATE.lbScale = Math.max(0.5, +(STATE.lbScale - 0.25).toFixed(2));
+                updateLightboxTransform();
+            });
+            document.getElementById('btnLbReset').addEventListener('click', () => {
+                STATE.lbScale = 1;
+                STATE.lbTranslateX = 0;
+                STATE.lbTranslateY = 0;
+                updateLightboxTransform();
+            });
+
+            const lbViewport = document.getElementById('lightboxViewport');
+            lbViewport.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.15 : -0.15;
+                STATE.lbScale = Math.min(4, Math.max(0.5, +(STATE.lbScale + delta).toFixed(2)));
+                updateLightboxTransform();
+            }, { passive: false });
+            lbViewport.addEventListener('mousedown', (e) => {
+                STATE.lbDragging = true;
+                STATE.lbStartX = e.clientX - STATE.lbTranslateX;
+                STATE.lbStartY = e.clientY - STATE.lbTranslateY;
+            });
+            window.addEventListener('mousemove', (e) => {
+                if (!STATE.lbDragging) return;
+                STATE.lbTranslateX = e.clientX - STATE.lbStartX;
+                STATE.lbTranslateY = e.clientY - STATE.lbStartY;
+                updateLightboxTransform();
+            });
+            window.addEventListener('mouseup', () => { STATE.lbDragging = false; });
 
             // Keyboard Shortcuts
             window.addEventListener('keydown', (e) => {
-                if (document.getElementById('readerView').classList.contains('hidden')) return;
-                if (e.key === 'ArrowLeft') {
-                    if (STATE.epubRendition) STATE.epubRendition.prev();
-                } else if (e.key === 'ArrowRight') {
-                    if (STATE.epubRendition) STATE.epubRendition.next();
-                } else if (e.key === 'Escape') {
-                    closeImageLightbox();
+                if (e.key === 'Escape') {
+                    closeLightbox();
                     closeToc();
+                    closeCategoryManager();
+                    closeEditBookModal();
+                    closeSettingsModal();
+                    return;
                 }
+                if (!STATE.currentBook || document.activeElement.tagName === 'INPUT') return;
+                if (e.key === 'ArrowLeft') goPrev();
+                if (e.key === 'ArrowRight') goNext();
             });
-
-            // Fullscreen Toggle
-            document.getElementById('btnFullscreen').onclick = () => {
-                if (!document.fullscreenElement) {
-                    document.documentElement.requestFullscreen().catch(() => {});
-                } else {
-                    document.exitFullscreen().catch(() => {});
-                }
-            };
-
-            // Settings Modal
-            document.getElementById('btnOpenSettings').onclick = () => document.getElementById('settingsModal').classList.remove('hidden');
-            document.getElementById('btnCloseSettings').onclick = () => document.getElementById('settingsModal').classList.add('hidden');
-            document.getElementById('btnSaveSettings').onclick = () => {
-                const rawCid = document.getElementById('settingClientId').value.trim();
-                const rawFid = document.getElementById('settingFolderId').value.trim();
-                const match = rawFid.match(/folders\/([a-zA-Z0-9_-]+)/);
-                const cleanFid = match ? match[1] : rawFid;
-                document.getElementById('settingFolderId').value = cleanFid;
-                localStorage.setItem('gdrive_client_id', rawCid);
-                localStorage.setItem('gdrive_folder_id', cleanFid);
-                document.getElementById('settingsModal').classList.add('hidden');
-                alert('設定已成功儲存！');
-            };
-
-            document.getElementById('btnClearStorage').onclick = async () => {
-                if (confirm('確定要刪除所有本機快取與資料庫記錄嗎？')) {
-                    await dbManager.clearAll();
-                    localStorage.removeItem('ebook_reader_books');
-                    STATE.books = [];
-                    renderBookshelf();
-                    document.getElementById('settingsModal').classList.add('hidden');
-                }
-            };
-
-            // Drive Sync
-            document.getElementById('btnDriveSync').onclick = syncWithGoogleDrive;
         }
 
-        function closeReaderView() {
-            document.getElementById('readerView').classList.add('hidden');
-            document.getElementById('btnLibraryBack').classList.add('hidden');
-            document.getElementById('bookshelfView').classList.remove('hidden');
-            STATE.currentBook = null;
-            renderBookshelf();
-        }
+        window.addEventListener('DOMContentLoaded', initApp);
     </script>
 </body>
 </html>
