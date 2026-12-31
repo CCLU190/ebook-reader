@@ -164,10 +164,10 @@
     <main class="flex-1 min-h-0 relative flex flex-col overflow-hidden">
 
         <!-- ================= BOOKSHELF VIEW ================= -->
-        <div id="bookshelfView" class="flex-1 flex flex-col overflow-y-auto p-3 sm:p-4 md:p-6 max-w-7xl w-full mx-auto space-y-4">
+        <div id="bookshelfView" class="flex-1 min-h-0 flex flex-col overflow-y-auto p-3 sm:p-4 md:p-6 max-w-7xl w-full mx-auto space-y-4">
 
             <!-- Controls Bar: Search & Import -->
-            <div class="bg-white dark:bg-gray-800 p-3.5 sm:p-4 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+            <div class="shrink-0 bg-white dark:bg-gray-800 p-3.5 sm:p-4 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
 
                 <!-- Search Input -->
                 <div class="flex flex-1 w-full md:w-auto gap-2">
@@ -195,13 +195,13 @@
                 </div>
             </div>
 
-            <!-- Custom Category Filter Pills Strip -->
-            <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1" id="categoryPillsBar">
+            <!-- Custom Category Filter Pills Strip (shrink-0 prevents vertical crushing when grid grows) -->
+            <div class="shrink-0 flex items-center gap-2 overflow-x-auto no-scrollbar py-1 min-h-[40px]" id="categoryPillsBar">
                 <!-- Category pills rendered dynamically -->
             </div>
 
             <!-- Drag & Drop Zone -->
-            <div id="dropZone" class="border-2 border-dashed border-gray-300 dark:border-gray-700 hover:border-blue-500 rounded-xl p-3.5 text-center transition bg-white/60 dark:bg-gray-800/50 flex flex-col items-center justify-center cursor-pointer">
+            <div id="dropZone" class="shrink-0 border-2 border-dashed border-gray-300 dark:border-gray-700 hover:border-blue-500 rounded-xl p-3.5 text-center transition bg-white/60 dark:bg-gray-800/50 flex flex-col items-center justify-center cursor-pointer">
                 <div class="flex items-center gap-2 text-gray-500 dark:text-gray-400">
                     <i class="fa-solid fa-cloud-arrow-up text-xl"></i>
                     <p class="text-xs sm:text-sm font-medium">拖曳 .epub 或 .pdf 檔案至此處，或點擊選擇匯入</p>
@@ -209,7 +209,7 @@
             </div>
 
             <!-- Books Grid -->
-            <div id="booksGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-5 pb-10">
+            <div id="booksGrid" class="shrink-0 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-5 pb-10">
                 <!-- Book Cards dynamically inserted here -->
             </div>
 
@@ -641,6 +641,9 @@
             CLOUD: 'ebook_reader_cloud_v3'
         };
 
+        // Prevent duplicate concurrent downloads of the same book
+        const inFlightDownloads = new Map();
+
         const STATE = {
             books: [],
             categories: ['小說', '技術書', '學習筆記'],
@@ -653,6 +656,7 @@
             googleAccessToken: null,
             googleTokenExpiry: 0,
             isSyncing: false,
+            isEnrichingMetadata: false,
             isOffline: !navigator.onLine,
             cloudSettings: {
                 clientId: '',
@@ -967,7 +971,7 @@
         }
 
         // =========================================================================
-        // 4. BOOKSHELF RENDERING & FILE IMPORT
+        // 4. BOOKSHELF RENDERING & FAST METADATA EXTRACTION (JSZip + PDF.js)
         // =========================================================================
         function renderBookshelf() {
             const grid = document.getElementById('booksGrid');
@@ -1031,6 +1035,10 @@
                            <span class="text-xs font-bold line-clamp-3 leading-snug">${escapeHtml(book.title)}</span>
                        </div>`;
 
+                const displayAuthor = book.author && book.author !== 'Google Drive'
+                    ? book.author
+                    : (book.driveFileId && !book.isOffline ? '載入書訊中...' : '未知作者');
+
                 return `
                     <div class="book-card group bg-white dark:bg-gray-800 rounded-xl shadow-sm hover:shadow-md border border-gray-200 dark:border-gray-700 overflow-hidden flex flex-col transition cursor-pointer" data-id="${escapeHtml(book.id)}">
                         <!-- Cover -->
@@ -1054,7 +1062,7 @@
                         <div class="p-2.5 flex-1 flex flex-col justify-between gap-2">
                             <div>
                                 <h3 class="text-xs sm:text-sm font-bold text-gray-800 dark:text-gray-100 line-clamp-2 leading-snug" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</h3>
-                                <p class="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">${escapeHtml(book.author || (book.driveFileId ? 'Google Drive' : '未知作者'))}</p>
+                                <p class="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">${escapeHtml(displayAuthor)}</p>
                             </div>
 
                             <div class="flex items-center justify-between gap-1 pt-1 border-t border-gray-100 dark:border-gray-700/70">
@@ -1124,7 +1132,7 @@
             });
         }
 
-        function compressImageToDataUrl(imgUrl, maxWidth = 300, quality = 0.72) {
+        function compressImageToDataUrl(imgUrl, maxWidth = 260, quality = 0.72) {
             return new Promise((resolve) => {
                 const img = new Image();
                 img.crossOrigin = 'anonymous';
@@ -1170,37 +1178,136 @@
             } catch (e) {}
         }
 
+        function resolveZipRelativePath(baseDir, relativeHref) {
+            const cleaned = (relativeHref || '').split('#')[0].split('?')[0];
+            const combined = (baseDir ? baseDir + cleaned : cleaned).replace(/\\/g, '/');
+            const parts = [];
+            for (const seg of combined.split('/')) {
+                if (!seg || seg === '.') continue;
+                if (seg === '..') parts.pop();
+                else parts.push(seg);
+            }
+            return parts.join('/');
+        }
+
+        function findZipEntry(zip, path) {
+            if (!path) return null;
+            let entry = zip.file(path);
+            if (entry) return entry;
+            try {
+                const decoded = decodeURIComponent(path);
+                entry = zip.file(decoded);
+                if (entry) return entry;
+            } catch (e) {}
+            const lower = path.toLowerCase();
+            const matchKey = Object.keys(zip.files).find(k => k.toLowerCase() === lower);
+            return matchKey ? zip.files[matchKey] : null;
+        }
+
+        // Fast, rock-solid EPUB metadata & cover extraction directly via JSZip (supports EPUB 2/3 & Calibre)
         async function extractEpubMetadata(fileOrBlob, fallbackName = '') {
             const fallbackTitle = (fileOrBlob.name || fallbackName || '未命名書籍').replace(/\.epub$/i, '');
             let title = fallbackTitle;
             let author = '未知作者';
             let cover = null;
-            let tempBook = null;
 
             try {
                 const buffer = await fileOrBlob.arrayBuffer();
-                tempBook = ePub(buffer, { replacements: 'none' });
-                await tempBook.ready;
+                const zip = await JSZip.loadAsync(buffer);
+                const parser = new DOMParser();
 
-                const meta = await tempBook.loaded.metadata;
-                if (meta && meta.title && meta.title.trim()) title = meta.title.trim();
-                if (meta && meta.creator && meta.creator.trim()) author = meta.creator.trim();
+                // 1. Locate OPF path from META-INF/container.xml
+                let opfPath = '';
+                const containerEntry = findZipEntry(zip, 'META-INF/container.xml');
+                if (containerEntry) {
+                    const containerXml = await containerEntry.async('text');
+                    const containerDoc = parser.parseFromString(containerXml, 'application/xml');
+                    const rootfile = containerDoc.querySelector('rootfile[full-path]');
+                    if (rootfile) opfPath = rootfile.getAttribute('full-path') || '';
+                }
+                if (!opfPath) {
+                    opfPath = Object.keys(zip.files).find(k => k.toLowerCase().endsWith('.opf')) || '';
+                }
 
-                try {
-                    const coverUrl = await tempBook.coverUrl();
-                    if (coverUrl) {
-                        cover = await compressImageToDataUrl(coverUrl);
-                        if (coverUrl.startsWith('blob:')) URL.revokeObjectURL(coverUrl);
+                if (opfPath) {
+                    const opfEntry = findZipEntry(zip, opfPath);
+                    if (opfEntry) {
+                        const opfXml = await opfEntry.async('text');
+                        const opfDoc = parser.parseFromString(opfXml, 'application/xml');
+                        const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
+
+                        // Extract Title (namespace-agnostic)
+                        const allMetaNodes = Array.from(opfDoc.getElementsByTagName('*'));
+                        const titleNode = allMetaNodes.find(el => el.localName === 'title' && el.textContent.trim());
+                        if (titleNode) title = titleNode.textContent.trim();
+
+                        // Extract Author(s) from dc:creator
+                        const creatorNodes = allMetaNodes.filter(el => el.localName === 'creator' && el.textContent.trim());
+                        if (creatorNodes.length > 0) {
+                            const names = [...new Set(creatorNodes.map(el => el.textContent.trim()))];
+                            author = names.join('、');
+                        }
+
+                        // Locate Cover Image in manifest
+                        const manifestItems = allMetaNodes.filter(el => el.localName === 'item' && el.getAttribute('href'));
+                        let coverHref = null;
+
+                        // Strategy A: EPUB 3 properties="cover-image"
+                        const epub3Cover = manifestItems.find(item =>
+                            (item.getAttribute('properties') || '').split(/\s+/).includes('cover-image')
+                        );
+                        if (epub3Cover) coverHref = epub3Cover.getAttribute('href');
+
+                        // Strategy B: EPUB 2 <meta name="cover" content="id"/>
+                        if (!coverHref) {
+                            const coverMeta = allMetaNodes.find(el =>
+                                el.localName === 'meta' && (el.getAttribute('name') || '').toLowerCase() === 'cover'
+                            );
+                            const coverId = coverMeta ? coverMeta.getAttribute('content') : null;
+                            if (coverId) {
+                                const byId = manifestItems.find(item => item.getAttribute('id') === coverId);
+                                if (byId) {
+                                    const mt = (byId.getAttribute('media-type') || '').toLowerCase();
+                                    if (mt.startsWith('image/')) {
+                                        coverHref = byId.getAttribute('href');
+                                    }
+                                }
+                            }
+                        }
+
+                        // Strategy C: Any image item whose id or href contains "cover"
+                        if (!coverHref) {
+                            const imgItems = manifestItems.filter(item =>
+                                (item.getAttribute('media-type') || '').toLowerCase().startsWith('image/')
+                            );
+                            const coverGuess = imgItems.find(item => {
+                                const id = (item.getAttribute('id') || '').toLowerCase();
+                                const href = (item.getAttribute('href') || '').toLowerCase();
+                                return id.includes('cover') || href.includes('cover');
+                            });
+                            if (coverGuess) {
+                                coverHref = coverGuess.getAttribute('href');
+                            } else if (imgItems.length > 0) {
+                                // Strategy D: Check if first image looks like a cover (e.g., titlepage or first raster image)
+                                const rasterImg = imgItems.find(item => !((item.getAttribute('media-type') || '').includes('svg')));
+                                if (rasterImg) coverHref = rasterImg.getAttribute('href');
+                            }
+                        }
+
+                        if (coverHref) {
+                            const resolvedCoverPath = resolveZipRelativePath(opfDir, coverHref);
+                            const coverEntry = findZipEntry(zip, resolvedCoverPath);
+                            if (coverEntry) {
+                                const imgBlob = await coverEntry.async('blob');
+                                const objUrl = URL.createObjectURL(imgBlob);
+                                cover = await compressImageToDataUrl(objUrl);
+                                URL.revokeObjectURL(objUrl);
+                            }
+                        }
                     }
-                } catch (coverErr) {
-                    console.warn('EPUB cover extraction skipped:', coverErr);
                 }
             } catch (err) {
-                console.warn('EPUB metadata parse fallback:', err);
-            } finally {
-                if (tempBook) {
-                    safeDestroyEpubBook(tempBook);
-                }
+                console.warn('Fast JSZip EPUB metadata parse fallback:', err);
             }
 
             return { title, author, cover };
@@ -1225,7 +1332,7 @@
 
                 try {
                     const page = await pdf.getPage(1);
-                    const viewport = page.getViewport({ scale: 0.5 });
+                    const viewport = page.getViewport({ scale: 0.45 });
                     const canvas = document.createElement('canvas');
                     canvas.width = viewport.width;
                     canvas.height = viewport.height;
@@ -1312,14 +1419,13 @@
 
             let blob = await dbManager.getBookFile(bookId);
 
-            // If not cached locally, try downloading from Google Drive
+            // If not cached locally, download from Google Drive
             if (!blob && book.driveFileId) {
                 if (STATE.isOffline) {
                     showToast('目前處於離線模式，此書尚未下載至本機快取。', 'warning');
                     return;
                 }
                 try {
-                    // Open reader view immediately so user sees download spinner
                     STATE.currentBook = book;
                     document.getElementById('bookshelfView').classList.add('hidden');
                     document.getElementById('readerView').classList.remove('hidden');
@@ -2038,7 +2144,7 @@
         }
 
         // =========================================================================
-        // 10. GOOGLE DRIVE SYNC & CLOUD DOWNLOAD ENGINE
+        // 10. GOOGLE DRIVE SYNC & BACKGROUND COVER/AUTHOR ENRICHMENT
         // =========================================================================
         function updateOfflineBadge() {
             STATE.isOffline = !navigator.onLine;
@@ -2048,16 +2154,14 @@
         function extractDriveFolderId(rawInput) {
             const str = (rawInput || '').trim();
             if (!str) return '';
-            // Match https://drive.google.com/drive/folders/<ID> or /folders/<ID>
             const folderMatch = str.match(/\/folders\/([a-zA-Z0-9_-]+)/);
             if (folderMatch) return folderMatch[1];
-            // Match ?id=<ID>
             const idParamMatch = str.match(/[?&]id=([a-zA-Z0-9_-]+)/);
             if (idParamMatch) return idParamMatch[1];
             return str;
         }
 
-        function setSyncButtonState(syncing) {
+        function setSyncButtonState(syncing, customLabel = '') {
             STATE.isSyncing = syncing;
             const icon = document.getElementById('syncIcon');
             const text = document.getElementById('syncText');
@@ -2065,11 +2169,11 @@
             if (!icon || !text || !btn) return;
             if (syncing) {
                 icon.className = 'fa-solid fa-arrows-rotate fa-spin';
-                text.textContent = '同步中...';
+                text.textContent = customLabel || '同步中...';
                 btn.disabled = true;
             } else {
                 icon.className = 'fa-solid fa-cloud-arrow-up';
-                text.textContent = '雲端同步';
+                text.textContent = customLabel || '雲端同步';
                 btn.disabled = false;
             }
         }
@@ -2130,7 +2234,6 @@
             const allFiles = [];
             let pageToken = '';
 
-            // Filter for EPUB and PDF files (both by MIME type and filename extension)
             const typeClause = "(mimeType = 'application/epub+zip' or mimeType = 'application/pdf' or name contains '.epub' or name contains '.pdf')";
             const query = folderId
                 ? `'${folderId}' in parents and trashed = false and ${typeClause}`
@@ -2168,7 +2271,6 @@
 
         async function syncMetadataJsonWithDrive(folderId) {
             try {
-                // 1. Search for existing sync metadata file created by this app
                 const qParts = [`name = '${SYNC_META_FILENAME}'`, 'trashed = false'];
                 if (folderId) qParts.push(`'${folderId}' in parents`);
                 const params = new URLSearchParams({
@@ -2186,24 +2288,31 @@
                         const dlResp = await driveFetch(`https://www.googleapis.com/drive/v3/files/${metaFileId}?alt=media`);
                         if (dlResp.ok) {
                             const remoteMeta = await dlResp.json();
-                            // Merge remote custom categories
                             if (Array.isArray(remoteMeta.categories)) {
                                 remoteMeta.categories.forEach(c => ensureCategoryExists(c));
                             }
-                            // Merge remote book progress, favorites, categories
                             if (Array.isArray(remoteMeta.books)) {
                                 remoteMeta.books.forEach(rb => {
                                     const local = STATE.books.find(b =>
                                         (rb.driveFileId && b.driveFileId === rb.driveFileId) ||
                                         (rb.fileName && b.fileName === rb.fileName)
                                     );
-                                    if (local && (rb.updatedAt || 0) > (local.updatedAt || 0)) {
-                                        if (rb.category) local.category = ensureCategoryExists(rb.category);
-                                        if (typeof rb.isFavorite === 'boolean') local.isFavorite = rb.isFavorite;
-                                        if (typeof rb.progress === 'number') local.progress = rb.progress;
-                                        if (rb.cfi) local.cfi = rb.cfi;
-                                        if (rb.pdfPage) local.pdfPage = rb.pdfPage;
-                                        local.updatedAt = rb.updatedAt;
+                                    if (local) {
+                                        // Always fill missing author/title from remote metadata
+                                        if (rb.author && rb.author !== 'Google Drive' && (!local.author || local.author === 'Google Drive' || local.author === '未知作者')) {
+                                            local.author = rb.author;
+                                        }
+                                        if (rb.title && (!local.title || local.title === (local.fileName || '').replace(/\.(epub|pdf)$/i, ''))) {
+                                            local.title = rb.title;
+                                        }
+                                        if ((rb.updatedAt || 0) > (local.updatedAt || 0)) {
+                                            if (rb.category) local.category = ensureCategoryExists(rb.category);
+                                            if (typeof rb.isFavorite === 'boolean') local.isFavorite = rb.isFavorite;
+                                            if (typeof rb.progress === 'number') local.progress = rb.progress;
+                                            if (rb.cfi) local.cfi = rb.cfi;
+                                            if (rb.pdfPage) local.pdfPage = rb.pdfPage;
+                                            local.updatedAt = rb.updatedAt;
+                                        }
                                     }
                                 });
                             }
@@ -2211,7 +2320,6 @@
                     }
                 }
 
-                // 2. Upload merged lightweight metadata (without base64 covers to keep file tiny)
                 const payload = JSON.stringify({
                     updatedAt: Date.now(),
                     categories: STATE.categories,
@@ -2219,6 +2327,7 @@
                         driveFileId: b.driveFileId || null,
                         fileName: b.fileName || '',
                         title: b.title || '',
+                        author: b.author || '',
                         category: b.category || DEFAULT_CATEGORY,
                         isFavorite: !!b.isFavorite,
                         progress: b.progress || 0,
@@ -2250,38 +2359,113 @@
                     });
                 }
             } catch (err) {
-                // Non-fatal: reading Drive books still works even if metadata write is skipped
                 console.warn('Cloud metadata sync skipped:', err);
             }
         }
 
         async function downloadCloudBook(book) {
-            const resp = await driveFetch(`https://www.googleapis.com/drive/v3/files/${book.driveFileId}?alt=media`);
-            if (!resp.ok) {
-                throw new Error(`無法下載檔案 (${resp.status})`);
+            if (inFlightDownloads.has(book.id)) {
+                return inFlightDownloads.get(book.id);
             }
-            const blob = await resp.blob();
-            await dbManager.saveBookFile(book.id, blob);
-            book.isOffline = true;
-            book.fileSize = blob.size || book.fileSize;
 
-            // Extract real cover & metadata on first download
-            if (!book.cover || book.author === 'Google Drive' || book.author === '未知作者') {
-                const meta = book.format === 'epub'
-                    ? await extractEpubMetadata(blob, book.fileName || book.title)
-                    : await extractPdfMetadata(blob, book.fileName || book.title);
-                if (meta.cover) book.cover = meta.cover;
-                if (meta.author && meta.author !== '未知作者') book.author = meta.author;
-                if (meta.title && (!book.title || book.title === (book.fileName || '').replace(/\.(epub|pdf)$/i, ''))) {
-                    book.title = meta.title;
+            const task = (async () => {
+                let blob = await dbManager.getBookFile(book.id);
+                if (!blob) {
+                    const resp = await driveFetch(`https://www.googleapis.com/drive/v3/files/${book.driveFileId}?alt=media`);
+                    if (!resp.ok) {
+                        throw new Error(`無法下載檔案 (${resp.status})`);
+                    }
+                    blob = await resp.blob();
+                    await dbManager.saveBookFile(book.id, blob);
                 }
+
+                book.isOffline = true;
+                book.fileSize = blob.size || book.fileSize;
+
+                // Extract real cover, author & title
+                const needsMeta = !book.cover || !book.author || book.author === 'Google Drive' || book.author === '未知作者';
+                if (needsMeta) {
+                    const meta = book.format === 'epub'
+                        ? await extractEpubMetadata(blob, book.fileName || book.title)
+                        : await extractPdfMetadata(blob, book.fileName || book.title);
+                    if (meta.cover) book.cover = meta.cover;
+                    if (meta.author && meta.author !== '未知作者') {
+                        book.author = meta.author;
+                    } else if (book.author === 'Google Drive') {
+                        book.author = '未知作者';
+                    }
+                    const fileStem = (book.fileName || '').replace(/\.(epub|pdf)$/i, '');
+                    if (meta.title && (!book.title || book.title === fileStem)) {
+                        book.title = meta.title;
+                    }
+                }
+
+                saveBooksMetadata();
+                renderCategoryPills();
+                renderBookshelf();
+                return blob;
+            })();
+
+            inFlightDownloads.set(book.id, task);
+            try {
+                return await task;
+            } finally {
+                inFlightDownloads.delete(book.id);
+            }
+        }
+
+        // Background worker: automatically fetches covers & authors for cloud books after sync
+        async function enrichCloudBooksMetadata(folderId) {
+            if (STATE.isEnrichingMetadata || STATE.isOffline) return;
+
+            const targets = STATE.books.filter(b =>
+                b.driveFileId && (!b.cover || !b.author || b.author === 'Google Drive')
+            );
+            if (targets.length === 0) return;
+
+            STATE.isEnrichingMetadata = true;
+            const total = targets.length;
+            let done = 0;
+
+            const syncTextEl = document.getElementById('syncText');
+            const syncIconEl = document.getElementById('syncIcon');
+            if (syncIconEl) syncIconEl.className = 'fa-solid fa-arrows-rotate fa-spin';
+
+            const updateProgressLabel = () => {
+                if (syncTextEl && !STATE.isSyncing) {
+                    syncTextEl.textContent = `載入封面 (${done}/${total})`;
+                }
+            };
+            updateProgressLabel();
+
+            // Concurrency = 2 so bookshelf updates smoothly without overwhelming memory
+            let cursor = 0;
+            const worker = async () => {
+                while (cursor < targets.length) {
+                    if (STATE.isOffline) break;
+                    const book = targets[cursor++];
+                    try {
+                        await downloadCloudBook(book);
+                    } catch (err) {
+                        console.warn(`Background metadata fetch skipped for ${book.title}:`, err);
+                    } finally {
+                        done++;
+                        updateProgressLabel();
+                    }
+                }
+            };
+
+            await Promise.all([worker(), worker()]);
+
+            STATE.isEnrichingMetadata = false;
+            if (!STATE.isSyncing) {
+                if (syncIconEl) syncIconEl.className = 'fa-solid fa-cloud-arrow-up';
+                if (syncTextEl) syncTextEl.textContent = '雲端同步';
             }
 
-            book.updatedAt = Date.now();
-            saveBooksMetadata();
-            renderCategoryPills();
-            renderBookshelf();
-            return blob;
+            // Push enriched author & title back to cloud metadata JSON
+            await syncMetadataJsonWithDrive(folderId);
+            showToast(`已完成 ${done} 本雲端書籍的封面與作者解析！`, 'success');
         }
 
         async function triggerCloudSync() {
@@ -2296,7 +2480,7 @@
                 return;
             }
 
-            setSyncButtonState(true);
+            setSyncButtonState(true, '同步中...');
             try {
                 await requestGoogleAccessToken(false);
 
@@ -2311,7 +2495,6 @@
 
                     let existing = STATE.books.find(b => b.driveFileId === file.id);
                     if (!existing) {
-                        // Also check if a locally imported book has the same filename
                         existing = STATE.books.find(b => !b.driveFileId && (b.fileName === file.name || b.title === cleanTitle));
                     }
 
@@ -2341,7 +2524,6 @@
                     }
                 }
 
-                // Sync categories & reading progress JSON
                 await syncMetadataJsonWithDrive(folderId);
 
                 saveBooksMetadata();
@@ -2354,12 +2536,16 @@
                         ? '同步完成，但指定的資料夾內沒有找到 .epub 或 .pdf 檔案。'
                         : '同步完成，但雲端硬碟中沒有找到 .epub 或 .pdf 檔案。', 'warning');
                 } else {
-                    showToast(`雲端同步完成！共找到 ${driveFiles.length} 本書（新增 ${addedCount} 本）`, 'success');
+                    showToast(`同步完成！共找到 ${driveFiles.length} 本書（新增 ${addedCount} 本），正在背景載入封面與作者...`, 'success');
                 }
+
+                setSyncButtonState(false);
+
+                // Kick off non-blocking background cover & author extraction
+                enrichCloudBooksMetadata(folderId);
             } catch (err) {
                 console.error('Google Drive sync failed:', err);
                 showToast('雲端同步失敗：' + err.message, 'error');
-            } finally {
                 setSyncButtonState(false);
             }
         }
