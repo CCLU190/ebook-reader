@@ -463,10 +463,23 @@
                     <input type="text" id="settingFolderId" placeholder="可貼上資料夾完整網址或 ID，留空則掃描整個雲端硬碟" class="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs font-mono">
                 </div>
 
-                <div class="pt-2 border-t border-gray-200 dark:border-gray-700 flex justify-between items-center">
-                    <button id="btnClearStorage" class="px-3 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg border border-red-200 dark:border-red-900/50 transition">
-                        <i class="fa-solid fa-trash-can"></i> 清除本地快取
-                    </button>
+                <!-- Storage Maintenance Section -->
+                <div class="p-3 rounded-lg bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 space-y-2">
+                    <div class="flex items-center justify-between text-xs">
+                        <span class="font-semibold text-gray-700 dark:text-gray-200"><i class="fa-solid fa-hard-drive mr-1 text-blue-500"></i> 本機快取空間</span>
+                        <span id="storageUsageText" class="font-mono text-gray-500 dark:text-gray-400">計算中...</span>
+                    </div>
+                    <div class="flex flex-wrap gap-2 pt-1">
+                        <button id="btnClearOfflineFilesOnly" class="px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 hover:bg-amber-100 dark:bg-amber-900/30 dark:hover:bg-amber-900/50 rounded-lg border border-amber-200 dark:border-amber-800 transition">
+                            <i class="fa-solid fa-broom"></i> 僅清理離線書檔（保留封面與書單）
+                        </button>
+                        <button id="btnClearStorage" class="px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg border border-red-200 dark:border-red-900/50 transition">
+                            <i class="fa-solid fa-trash-can"></i> 清空所有本地資料
+                        </button>
+                    </div>
+                </div>
+
+                <div class="pt-2 border-t border-gray-200 dark:border-gray-700 flex justify-end">
                     <button id="btnSaveSettings" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold text-sm transition">
                         儲存設定
                     </button>
@@ -559,13 +572,19 @@
                 .replace(/'/g, '&#39;');
         }
 
+        function formatBytes(bytes) {
+            if (!bytes || bytes <= 0) return '0 MB';
+            const mb = bytes / (1024 * 1024);
+            return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+        }
+
         // =========================================================================
-        // 1. INDEXEDDB DATABASE MANAGER (EbookOfflineDB)
+        // 1. INDEXEDDB DATABASE MANAGER (EbookOfflineDB v2: books + covers)
         // =========================================================================
         class EbookDB {
             constructor() {
                 this.dbName = 'EbookOfflineDB';
-                this.version = 1;
+                this.version = 2;
                 this.db = null;
             }
 
@@ -576,6 +595,9 @@
                         const db = e.target.result;
                         if (!db.objectStoreNames.contains('books')) {
                             db.createObjectStore('books', { keyPath: 'id' });
+                        }
+                        if (!db.objectStoreNames.contains('covers')) {
+                            db.createObjectStore('covers', { keyPath: 'id' });
                         }
                     };
                     request.onsuccess = (e) => {
@@ -592,7 +614,8 @@
                     const store = tx.objectStore('books');
                     store.put({ id: bookId, blob: blob, savedAt: Date.now() });
                     tx.oncomplete = () => resolve();
-                    tx.onerror = (e) => reject(e.target.error);
+                    tx.onerror = (e) => reject(e.target.error || tx.error);
+                    tx.onabort = (e) => reject(tx.error || new Error('QuotaExceededError'));
                 });
             }
 
@@ -609,18 +632,74 @@
             async removeBookFile(bookId) {
                 return new Promise((resolve, reject) => {
                     const tx = this.db.transaction('books', 'readwrite');
-                    const store = tx.objectStore('books');
-                    store.delete(bookId);
+                    tx.objectStore('books').delete(bookId);
                     tx.oncomplete = () => resolve();
                     tx.onerror = (e) => reject(e.target.error);
                 });
             }
 
-            async clearAll() {
+            async clearBookFilesOnly() {
                 return new Promise((resolve, reject) => {
                     const tx = this.db.transaction('books', 'readwrite');
-                    const store = tx.objectStore('books');
-                    store.clear();
+                    tx.objectStore('books').clear();
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = (e) => reject(e.target.error);
+                });
+            }
+
+            async saveCover(bookId, dataUrl) {
+                if (!dataUrl || !this.db) return;
+                return new Promise((resolve) => {
+                    try {
+                        const tx = this.db.transaction('covers', 'readwrite');
+                        tx.objectStore('covers').put({ id: bookId, dataUrl, savedAt: Date.now() });
+                        tx.oncomplete = () => resolve();
+                        tx.onerror = () => resolve();
+                    } catch (e) {
+                        resolve();
+                    }
+                });
+            }
+
+            async getAllCovers() {
+                if (!this.db) return new Map();
+                return new Promise((resolve) => {
+                    try {
+                        const tx = this.db.transaction('covers', 'readonly');
+                        const req = tx.objectStore('covers').getAll();
+                        req.onsuccess = () => {
+                            const map = new Map();
+                            (req.result || []).forEach(item => {
+                                if (item && item.id && item.dataUrl) map.set(item.id, item.dataUrl);
+                            });
+                            resolve(map);
+                        };
+                        req.onerror = () => resolve(new Map());
+                    } catch (e) {
+                        resolve(new Map());
+                    }
+                });
+            }
+
+            async removeCover(bookId) {
+                if (!this.db) return;
+                return new Promise((resolve) => {
+                    try {
+                        const tx = this.db.transaction('covers', 'readwrite');
+                        tx.objectStore('covers').delete(bookId);
+                        tx.oncomplete = () => resolve();
+                        tx.onerror = () => resolve();
+                    } catch (e) {
+                        resolve();
+                    }
+                });
+            }
+
+            async clearAll() {
+                return new Promise((resolve, reject) => {
+                    const tx = this.db.transaction(['books', 'covers'], 'readwrite');
+                    tx.objectStore('books').clear();
+                    tx.objectStore('covers').clear();
                     tx.oncomplete = () => resolve();
                     tx.onerror = (e) => reject(e.target.error);
                 });
@@ -634,6 +713,7 @@
         // =========================================================================
         const DEFAULT_CATEGORY = '未分類';
         const SYNC_META_FILENAME = 'ebook_reader_sync_v3.json';
+        const MAX_BG_SCAN_BYTES = 50 * 1024 * 1024; // 50MB limit for background cover scan (protects iPad RAM)
         const STORAGE_KEYS = {
             BOOKS: 'ebook_reader_books_v3',
             CATEGORIES: 'ebook_reader_categories_v3',
@@ -722,12 +802,35 @@
             } catch (e) {}
         }
 
+        // Store ONLY lightweight text metadata in localStorage (covers live in IndexedDB!)
         function saveBooksMetadata() {
             try {
-                localStorage.setItem(STORAGE_KEYS.BOOKS, JSON.stringify(STATE.books));
+                const lightweightBooks = STATE.books.map(({ cover, ...rest }) => rest);
+                localStorage.setItem(STORAGE_KEYS.BOOKS, JSON.stringify(lightweightBooks));
             } catch (e) {
                 console.warn('localStorage quota exceeded:', e);
-                showToast('儲存空間接近上限，建議清理部分書籍快取。', 'warning');
+                showToast('瀏覽器設定空間不足，請至設定清理快取。', 'warning');
+            }
+        }
+
+        // One-time seamless migration of legacy localStorage covers -> IndexedDB covers store
+        async function hydrateAndMigrateCovers() {
+            let migrated = false;
+            for (const book of STATE.books) {
+                if (book.cover) {
+                    await dbManager.saveCover(book.id, book.cover);
+                    migrated = true;
+                }
+            }
+            const coverMap = await dbManager.getAllCovers();
+            STATE.books.forEach(book => {
+                if (!book.cover && coverMap.has(book.id)) {
+                    book.cover = coverMap.get(book.id);
+                }
+            });
+            if (migrated) {
+                // Rewrite localStorage without base64 covers to immediately reclaim MBs of space on iPad
+                saveBooksMetadata();
             }
         }
 
@@ -1029,7 +1132,7 @@
                         : '');
 
                 const coverHtml = book.cover
-                    ? `<img src="${book.cover}" alt="${escapeHtml(book.title)}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">`
+                    ? `<img src="${book.cover}" alt="${escapeHtml(book.title)}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy">`
                     : `<div class="w-full h-full bg-gradient-to-br ${book.driveFileId && !book.isOffline ? 'from-sky-500 to-blue-700' : 'from-blue-500 to-indigo-600'} flex flex-col items-center justify-center p-3 text-white text-center">
                            <i class="fa-solid ${book.format === 'pdf' ? 'fa-file-pdf' : 'fa-book'} text-3xl mb-2 opacity-85"></i>
                            <span class="text-xs font-bold line-clamp-3 leading-snug">${escapeHtml(book.title)}</span>
@@ -1037,7 +1140,7 @@
 
                 const displayAuthor = book.author && book.author !== 'Google Drive'
                     ? book.author
-                    : (book.driveFileId && !book.isOffline ? '載入書訊中...' : '未知作者');
+                    : (book.driveFileId ? (STATE.isEnrichingMetadata ? '載入書訊中...' : '點開自動解析') : '未知作者');
 
                 return `
                     <div class="book-card group bg-white dark:bg-gray-800 rounded-xl shadow-sm hover:shadow-md border border-gray-200 dark:border-gray-700 overflow-hidden flex flex-col transition cursor-pointer" data-id="${escapeHtml(book.id)}">
@@ -1097,6 +1200,7 @@
                     const book = STATE.books.find(b => b.id === id);
                     if (book) {
                         book.isFavorite = !book.isFavorite;
+                        book.updatedAt = Date.now();
                         saveBooksMetadata();
                         renderCategoryPills();
                         renderBookshelf();
@@ -1123,6 +1227,7 @@
                     const ok = await showConfirm(msg, '移除書籍');
                     if (!ok) return;
                     await dbManager.removeBookFile(id);
+                    await dbManager.removeCover(id);
                     STATE.books = STATE.books.filter(b => b.id !== id);
                     saveBooksMetadata();
                     renderCategoryPills();
@@ -1132,7 +1237,7 @@
             });
         }
 
-        function compressImageToDataUrl(imgUrl, maxWidth = 260, quality = 0.72) {
+        function compressImageToDataUrl(imgUrl, maxWidth = 200, quality = 0.68) {
             return new Promise((resolve) => {
                 const img = new Image();
                 img.crossOrigin = 'anonymous';
@@ -1288,7 +1393,6 @@
                             if (coverGuess) {
                                 coverHref = coverGuess.getAttribute('href');
                             } else if (imgItems.length > 0) {
-                                // Strategy D: Check if first image looks like a cover (e.g., titlepage or first raster image)
                                 const rasterImg = imgItems.find(item => !((item.getAttribute('media-type') || '').includes('svg')));
                                 if (rasterImg) coverHref = rasterImg.getAttribute('href');
                             }
@@ -1332,13 +1436,14 @@
 
                 try {
                     const page = await pdf.getPage(1);
-                    const viewport = page.getViewport({ scale: 0.45 });
+                    const viewport = page.getViewport({ scale: 0.35 });
                     const canvas = document.createElement('canvas');
                     canvas.width = viewport.width;
                     canvas.height = viewport.height;
                     await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-                    cover = canvas.toDataURL('image/jpeg', 0.72);
+                    cover = canvas.toDataURL('image/jpeg', 0.68);
                 } catch (e) {}
+                try { pdf.destroy(); } catch (e) {}
             } catch (err) {
                 console.warn('PDF metadata parse fallback:', err);
             }
@@ -1371,6 +1476,9 @@
 
                     const bookId = `book_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
                     await dbManager.saveBookFile(bookId, file);
+                    if (meta.cover) {
+                        await dbManager.saveCover(bookId, meta.cover);
+                    }
 
                     STATE.books.unshift({
                         id: bookId,
@@ -1391,7 +1499,8 @@
                     importedCount++;
                 } catch (err) {
                     console.error('Import failed for file:', file.name, err);
-                    showToast(`匯入失敗：${file.name}`, 'error');
+                    const isQuota = err && (err.name === 'QuotaExceededError' || String(err).includes('Quota'));
+                    showToast(isQuota ? `裝置儲存空間不足，無法匯入「${file.name}」` : `匯入失敗：${file.name}`, 'error');
                 }
             }
 
@@ -1419,7 +1528,7 @@
 
             let blob = await dbManager.getBookFile(bookId);
 
-            // If not cached locally, download from Google Drive
+            // If not cached locally, download from Google Drive (and try to save offline)
             if (!blob && book.driveFileId) {
                 if (STATE.isOffline) {
                     showToast('目前處於離線模式，此書尚未下載至本機快取。', 'warning');
@@ -1434,7 +1543,7 @@
                     document.getElementById('readerSubTitle').textContent = '正在從 Google Drive 下載...';
                     setReaderLoading(true, '正在從 Google Drive 下載電子書...');
 
-                    blob = await downloadCloudBook(book);
+                    blob = await downloadCloudBook(book, { saveOffline: true });
                 } catch (err) {
                     console.error('Cloud download failed:', err);
                     setReaderLoading(false);
@@ -2144,7 +2253,7 @@
         }
 
         // =========================================================================
-        // 10. GOOGLE DRIVE SYNC & BACKGROUND COVER/AUTHOR ENRICHMENT
+        // 10. GOOGLE DRIVE SYNC & LOW-STORAGE BACKGROUND METADATA ENRICHMENT
         // =========================================================================
         function updateOfflineBadge() {
             STATE.isOffline = !navigator.onLine;
@@ -2298,7 +2407,6 @@
                                         (rb.fileName && b.fileName === rb.fileName)
                                     );
                                     if (local) {
-                                        // Always fill missing author/title from remote metadata
                                         if (rb.author && rb.author !== 'Google Drive' && (!local.author || local.author === 'Google Drive' || local.author === '未知作者')) {
                                             local.author = rb.author;
                                         }
@@ -2363,23 +2471,38 @@
             }
         }
 
-        async function downloadCloudBook(book) {
-            if (inFlightDownloads.has(book.id)) {
-                return inFlightDownloads.get(book.id);
+        // saveOffline = true when user opens a book; saveOffline = false during background cover scan (saves iPad storage!)
+        async function downloadCloudBook(book, { saveOffline = true } = {}) {
+            const taskKey = `${book.id}_${saveOffline ? 'save' : 'meta'}`;
+            if (inFlightDownloads.has(taskKey)) {
+                return inFlightDownloads.get(taskKey);
             }
 
             const task = (async () => {
                 let blob = await dbManager.getBookFile(book.id);
+                let alreadyCached = !!blob;
+
                 if (!blob) {
                     const resp = await driveFetch(`https://www.googleapis.com/drive/v3/files/${book.driveFileId}?alt=media`);
                     if (!resp.ok) {
                         throw new Error(`無法下載檔案 (${resp.status})`);
                     }
                     blob = await resp.blob();
-                    await dbManager.saveBookFile(book.id, blob);
                 }
 
-                book.isOffline = true;
+                if (saveOffline && !alreadyCached) {
+                    try {
+                        await dbManager.saveBookFile(book.id, blob);
+                        book.isOffline = true;
+                    } catch (err) {
+                        console.warn('IndexedDB quota exceeded, streaming in-memory instead:', err);
+                        book.isOffline = false;
+                        showToast('裝置快取空間不足，本次以線上串流開啟（可至設定清理離線書檔）', 'warning');
+                    }
+                } else if (alreadyCached) {
+                    book.isOffline = true;
+                }
+
                 book.fileSize = blob.size || book.fileSize;
 
                 // Extract real cover, author & title
@@ -2388,7 +2511,10 @@
                     const meta = book.format === 'epub'
                         ? await extractEpubMetadata(blob, book.fileName || book.title)
                         : await extractPdfMetadata(blob, book.fileName || book.title);
-                    if (meta.cover) book.cover = meta.cover;
+                    if (meta.cover) {
+                        book.cover = meta.cover;
+                        await dbManager.saveCover(book.id, meta.cover);
+                    }
                     if (meta.author && meta.author !== '未知作者') {
                         book.author = meta.author;
                     } else if (book.author === 'Google Drive') {
@@ -2406,20 +2532,22 @@
                 return blob;
             })();
 
-            inFlightDownloads.set(book.id, task);
+            inFlightDownloads.set(taskKey, task);
             try {
                 return await task;
             } finally {
-                inFlightDownloads.delete(book.id);
+                inFlightDownloads.delete(taskKey);
             }
         }
 
-        // Background worker: automatically fetches covers & authors for cloud books after sync
+        // Background worker: fetches ONLY covers & authors without hoarding full book blobs on iPad
         async function enrichCloudBooksMetadata(folderId) {
             if (STATE.isEnrichingMetadata || STATE.isOffline) return;
 
             const targets = STATE.books.filter(b =>
-                b.driveFileId && (!b.cover || !b.author || b.author === 'Google Drive')
+                b.driveFileId &&
+                (!b.cover || !b.author || b.author === 'Google Drive') &&
+                (!b.fileSize || b.fileSize <= MAX_BG_SCAN_BYTES)
             );
             if (targets.length === 0) return;
 
@@ -2438,14 +2566,17 @@
             };
             updateProgressLabel();
 
-            // Concurrency = 2 so bookshelf updates smoothly without overwhelming memory
+            // Single-threaded on iPad/mobile to keep RAM usage low; 2 workers on desktop
+            const isMobileOrTablet = /iPad|iPhone|iPod|Android|Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+            const concurrency = isMobileOrTablet ? 1 : 2;
+
             let cursor = 0;
             const worker = async () => {
                 while (cursor < targets.length) {
                     if (STATE.isOffline) break;
                     const book = targets[cursor++];
                     try {
-                        await downloadCloudBook(book);
+                        await downloadCloudBook(book, { saveOffline: false });
                     } catch (err) {
                         console.warn(`Background metadata fetch skipped for ${book.title}:`, err);
                     } finally {
@@ -2455,7 +2586,9 @@
                 }
             };
 
-            await Promise.all([worker(), worker()]);
+            const workers = [];
+            for (let i = 0; i < concurrency; i++) workers.push(worker());
+            await Promise.all(workers);
 
             STATE.isEnrichingMetadata = false;
             if (!STATE.isSyncing) {
@@ -2463,7 +2596,6 @@
                 if (syncTextEl) syncTextEl.textContent = '雲端同步';
             }
 
-            // Push enriched author & title back to cloud metadata JSON
             await syncMetadataJsonWithDrive(folderId);
             showToast(`已完成 ${done} 本雲端書籍的封面與作者解析！`, 'success');
         }
@@ -2536,12 +2668,12 @@
                         ? '同步完成，但指定的資料夾內沒有找到 .epub 或 .pdf 檔案。'
                         : '同步完成，但雲端硬碟中沒有找到 .epub 或 .pdf 檔案。', 'warning');
                 } else {
-                    showToast(`同步完成！共找到 ${driveFiles.length} 本書（新增 ${addedCount} 本），正在背景載入封面與作者...`, 'success');
+                    showToast(`同步完成！共找到 ${driveFiles.length} 本書（新增 ${addedCount} 本），背景載入封面中...`, 'success');
                 }
 
                 setSyncButtonState(false);
 
-                // Kick off non-blocking background cover & author extraction
+                // Kick off low-storage background cover & author extraction
                 enrichCloudBooksMetadata(folderId);
             } catch (err) {
                 console.error('Google Drive sync failed:', err);
@@ -2550,10 +2682,26 @@
             }
         }
 
+        async function updateStorageUsageLabel() {
+            const el = document.getElementById('storageUsageText');
+            if (!el) return;
+            const offlineCount = STATE.books.filter(b => b.isOffline).length;
+            if (navigator.storage && navigator.storage.estimate) {
+                try {
+                    const est = await navigator.storage.estimate();
+                    const used = formatBytes(est.usage || 0);
+                    el.textContent = `已使用 ${used}（${offlineCount} 本離線）`;
+                    return;
+                } catch (e) {}
+            }
+            el.textContent = `${offlineCount} 本已離線快取`;
+        }
+
         function openSettingsModal() {
             document.getElementById('settingClientId').value = STATE.cloudSettings.clientId || '';
             document.getElementById('settingFolderId').value = STATE.cloudSettings.folderId || '';
             document.getElementById('settingsModal').classList.remove('hidden');
+            updateStorageUsageLabel();
         }
 
         function closeSettingsModal() {
@@ -2582,6 +2730,7 @@
             }
 
             loadLocalState();
+            await hydrateAndMigrateCovers();
             applyTheme(STATE.currentTheme);
             updateOfflineBadge();
             renderCategoryPills();
@@ -2650,8 +2799,27 @@
                 closeSettingsModal();
                 showToast('設定已儲存', 'success');
             });
+
+            // Clear ONLY offline downloaded book blobs (keeps bookshelf, covers, categories & progress!)
+            document.getElementById('btnClearOfflineFilesOnly').addEventListener('click', async () => {
+                const ok = await showConfirm(
+                    '將清除本機已下載的電子書檔案以釋放空間，但會保留書單、封面、分類與閱讀進度。（本地手動匯入且無雲端備份的書將需重新匯入）',
+                    '清理離線書檔',
+                    '開始清理',
+                    false
+                );
+                if (!ok) return;
+                await dbManager.clearBookFilesOnly();
+                STATE.books.forEach(b => { b.isOffline = false; });
+                saveBooksMetadata();
+                renderCategoryPills();
+                renderBookshelf();
+                updateStorageUsageLabel();
+                showToast('已釋放所有離線書檔空間，書單與封面皆已保留！', 'success');
+            });
+
             document.getElementById('btnClearStorage').addEventListener('click', async () => {
-                const ok = await showConfirm('確定要清除所有本地書籍快取與書架紀錄嗎？此動作無法復原。', '清除本地快取');
+                const ok = await showConfirm('確定要清除所有本地書籍快取、封面與書架紀錄嗎？此動作無法復原。', '清空所有本地資料');
                 if (!ok) return;
                 await dbManager.clearAll();
                 STATE.books = [];
@@ -2659,7 +2827,7 @@
                 renderCategoryPills();
                 renderBookshelf();
                 closeSettingsModal();
-                showToast('已清除所有本地快取', 'info');
+                showToast('已清空所有本地資料', 'info');
             });
 
             // TOC Drawer
@@ -2731,6 +2899,7 @@
                 } else if (STATE.currentBook.format === 'pdf' && STATE.pdfDoc) {
                     const p = Math.max(1, (STATE.currentBook.pdfPage || 1) - 1);
                     STATE.currentBook.pdfPage = p;
+                    STATE.currentBook.updatedAt = Date.now();
                     scrollToPdfPage(p);
                 }
             };
@@ -2745,6 +2914,7 @@
                 } else if (STATE.currentBook.format === 'pdf' && STATE.pdfDoc) {
                     const p = Math.min(STATE.pdfDoc.numPages, (STATE.currentBook.pdfPage || 1) + 1);
                     STATE.currentBook.pdfPage = p;
+                    STATE.currentBook.updatedAt = Date.now();
                     scrollToPdfPage(p);
                 }
             };
@@ -2767,6 +2937,7 @@
                 } else if (STATE.currentBook.format === 'pdf' && STATE.pdfDoc) {
                     const targetPage = Math.max(1, Math.min(STATE.pdfDoc.numPages, Math.round(pct * STATE.pdfDoc.numPages) || 1));
                     STATE.currentBook.pdfPage = targetPage;
+                    STATE.currentBook.updatedAt = Date.now();
                     scrollToPdfPage(targetPage);
                 }
             });
@@ -2805,6 +2976,7 @@
                 const pct = Math.min(100, Math.max(0, Math.round((el.scrollTop / maxScroll) * 100)));
                 STATE.currentBook.progress = pct;
                 STATE.currentBook.pdfPage = Math.max(1, Math.min(STATE.pdfDoc.numPages, Math.round((pct / 100) * STATE.pdfDoc.numPages) || 1));
+                STATE.currentBook.updatedAt = Date.now();
                 document.getElementById('progressSlider').value = pct;
                 document.getElementById('progressText').textContent = `${pct}%`;
             });
