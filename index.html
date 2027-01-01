@@ -311,9 +311,12 @@
                     <div id="readerWidthWrapper" class="reader-width-container w-full h-full max-w-[1200px] bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 flex flex-col overflow-hidden relative">
 
                         <!-- Loading Overlay inside Reader -->
-                        <div id="readerLoadingOverlay" class="hidden absolute inset-0 bg-white/80 dark:bg-gray-900/80 z-20 flex flex-col items-center justify-center gap-2 backdrop-blur-xs">
+                        <div id="readerLoadingOverlay" class="hidden absolute inset-0 bg-white/85 dark:bg-gray-900/85 z-20 flex flex-col items-center justify-center gap-3 backdrop-blur-xs p-4 text-center">
                             <i class="fa-solid fa-spinner fa-spin text-3xl text-blue-600"></i>
-                            <span id="readerLoadingText" class="text-sm font-medium text-gray-600 dark:text-gray-300">正在解析電子書...</span>
+                            <span id="readerLoadingText" class="text-sm font-medium text-gray-700 dark:text-gray-200">正在解析電子書...</span>
+                            <button id="btnCancelReaderLoading" class="mt-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 transition">
+                                取消並返回書架
+                            </button>
                         </div>
 
                         <!-- EPUB View Container -->
@@ -531,7 +534,7 @@
                 toast.style.opacity = '0';
                 toast.style.transition = 'opacity 0.25s ease';
                 setTimeout(() => toast.remove(), 260);
-            }, 3500);
+            }, 3800);
         }
 
         function showConfirm(message, title = '確認操作', okText = '確定', isDanger = true) {
@@ -608,28 +611,58 @@
                 });
             }
 
+            // Store as ArrayBuffer + mimeType for maximum reliability on iPadOS / Safari
             async saveBookFile(bookId, blob) {
+                const buffer = await blob.arrayBuffer();
+                const mimeType = blob.type || 'application/octet-stream';
                 return new Promise((resolve, reject) => {
                     const tx = this.db.transaction('books', 'readwrite');
                     const store = tx.objectStore('books');
-                    store.put({ id: bookId, blob: blob, savedAt: Date.now() });
+                    store.put({ id: bookId, data: buffer, type: mimeType, savedAt: Date.now() });
                     tx.oncomplete = () => resolve();
                     tx.onerror = (e) => reject(e.target.error || tx.error);
-                    tx.onabort = (e) => reject(tx.error || new Error('QuotaExceededError'));
+                    tx.onabort = () => reject(tx.error || new Error('QuotaExceededError'));
                 });
             }
 
+            // Backward-compatible read: supports both new ArrayBuffer format and legacy Blob format
             async getBookFile(bookId) {
+                if (!this.db) return null;
                 return new Promise((resolve, reject) => {
                     const tx = this.db.transaction('books', 'readonly');
                     const store = tx.objectStore('books');
                     const req = store.get(bookId);
-                    req.onsuccess = () => resolve(req.result ? req.result.blob : null);
+                    req.onsuccess = () => {
+                        const rec = req.result;
+                        if (!rec) return resolve(null);
+                        if (rec.data instanceof ArrayBuffer) {
+                            return resolve(new Blob([rec.data], { type: rec.type || 'application/octet-stream' }));
+                        }
+                        if (rec.blob instanceof Blob) {
+                            return resolve(rec.blob);
+                        }
+                        resolve(null);
+                    };
                     req.onerror = (e) => reject(e.target.error);
                 });
             }
 
+            async getAllBookIds() {
+                if (!this.db) return [];
+                return new Promise((resolve) => {
+                    try {
+                        const tx = this.db.transaction('books', 'readonly');
+                        const req = tx.objectStore('books').getAllKeys();
+                        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+                        req.onerror = () => resolve([]);
+                    } catch (e) {
+                        resolve([]);
+                    }
+                });
+            }
+
             async removeBookFile(bookId) {
+                if (!this.db) return;
                 return new Promise((resolve, reject) => {
                     const tx = this.db.transaction('books', 'readwrite');
                     tx.objectStore('books').delete(bookId);
@@ -639,6 +672,7 @@
             }
 
             async clearBookFilesOnly() {
+                if (!this.db) return;
                 return new Promise((resolve, reject) => {
                     const tx = this.db.transaction('books', 'readwrite');
                     tx.objectStore('books').clear();
@@ -696,6 +730,7 @@
             }
 
             async clearAll() {
+                if (!this.db) return;
                 return new Promise((resolve, reject) => {
                     const tx = this.db.transaction(['books', 'covers'], 'readwrite');
                     tx.objectStore('books').clear();
@@ -713,7 +748,7 @@
         // =========================================================================
         const DEFAULT_CATEGORY = '未分類';
         const SYNC_META_FILENAME = 'ebook_reader_sync_v3.json';
-        const MAX_BG_SCAN_BYTES = 50 * 1024 * 1024; // 50MB limit for background cover scan (protects iPad RAM)
+        const MAX_BG_SCAN_BYTES = 50 * 1024 * 1024;
         const STORAGE_KEYS = {
             BOOKS: 'ebook_reader_books_v3',
             CATEGORIES: 'ebook_reader_categories_v3',
@@ -721,23 +756,24 @@
             CLOUD: 'ebook_reader_cloud_v3'
         };
 
-        // Prevent duplicate concurrent downloads of the same book
         const inFlightDownloads = new Map();
 
         const STATE = {
             books: [],
+            cachedBookIds: new Set(),            // Truth source for what is actually in IndexedDB
             categories: ['小說', '技術書', '學習筆記'],
-            activeCategory: 'ALL',               // 'ALL' | 'FAV' | 'OFFLINE' | '未分類' | custom
+            activeCategory: 'ALL',
             currentBook: null,
-            currentTheme: 'light',               // light | sepia | dark
+            currentTheme: 'light',
             fontSize: 18,
-            readerWidth: '1200',                 // '900' | '1200' | '100%'
-            epubFlowMode: 'scrolled-horizontal', // 'scrolled-horizontal' | 'paginated-horizontal' | 'paginated-vertical'
+            readerWidth: '1200',
+            epubFlowMode: 'scrolled-horizontal',
             googleAccessToken: null,
             googleTokenExpiry: 0,
             isSyncing: false,
             isEnrichingMetadata: false,
             isOffline: !navigator.onLine,
+            readerOpenToken: 0,
             cloudSettings: {
                 clientId: '',
                 folderId: ''
@@ -765,6 +801,10 @@
             lbStartY: 0
         };
 
+        function hasValidGoogleToken() {
+            return !!(STATE.googleAccessToken && Date.now() < STATE.googleTokenExpiry - 60000);
+        }
+
         function loadLocalState() {
             try {
                 const savedBooks = JSON.parse(localStorage.getItem(STORAGE_KEYS.BOOKS) || '[]');
@@ -783,9 +823,7 @@
                 if (Array.isArray(savedCats)) {
                     STATE.categories = savedCats.filter(c => typeof c === 'string' && c.trim() && c !== DEFAULT_CATEGORY);
                 }
-            } catch (e) {
-                console.warn('Failed to load categories:', e);
-            }
+            } catch (e) {}
 
             try {
                 const prefs = JSON.parse(localStorage.getItem(STORAGE_KEYS.PREFS) || '{}');
@@ -802,7 +840,6 @@
             } catch (e) {}
         }
 
-        // Store ONLY lightweight text metadata in localStorage (covers live in IndexedDB!)
         function saveBooksMetadata() {
             try {
                 const lightweightBooks = STATE.books.map(({ cover, ...rest }) => rest);
@@ -813,23 +850,32 @@
             }
         }
 
-        // One-time seamless migration of legacy localStorage covers -> IndexedDB covers store
-        async function hydrateAndMigrateCovers() {
-            let migrated = false;
+        // Reconcile IndexedDB actual keys & migrate legacy covers out of localStorage
+        async function reconcileStorageAndCovers() {
+            const cachedIds = await dbManager.getAllBookIds();
+            STATE.cachedBookIds = new Set(cachedIds);
+
+            let metaChanged = false;
             for (const book of STATE.books) {
+                const actuallyOffline = STATE.cachedBookIds.has(book.id);
+                if (book.isOffline !== actuallyOffline) {
+                    book.isOffline = actuallyOffline;
+                    metaChanged = true;
+                }
                 if (book.cover) {
                     await dbManager.saveCover(book.id, book.cover);
-                    migrated = true;
+                    metaChanged = true;
                 }
             }
+
             const coverMap = await dbManager.getAllCovers();
             STATE.books.forEach(book => {
                 if (!book.cover && coverMap.has(book.id)) {
                     book.cover = coverMap.get(book.id);
                 }
             });
-            if (migrated) {
-                // Rewrite localStorage without base64 covers to immediately reclaim MBs of space on iPad
+
+            if (metaChanged) {
                 saveBooksMetadata();
             }
         }
@@ -1228,6 +1274,7 @@
                     if (!ok) return;
                     await dbManager.removeBookFile(id);
                     await dbManager.removeCover(id);
+                    STATE.cachedBookIds.delete(id);
                     STATE.books = STATE.books.filter(b => b.id !== id);
                     saveBooksMetadata();
                     renderCategoryPills();
@@ -1309,7 +1356,6 @@
             return matchKey ? zip.files[matchKey] : null;
         }
 
-        // Fast, rock-solid EPUB metadata & cover extraction directly via JSZip (supports EPUB 2/3 & Calibre)
         async function extractEpubMetadata(fileOrBlob, fallbackName = '') {
             const fallbackTitle = (fileOrBlob.name || fallbackName || '未命名書籍').replace(/\.epub$/i, '');
             let title = fallbackTitle;
@@ -1321,7 +1367,6 @@
                 const zip = await JSZip.loadAsync(buffer);
                 const parser = new DOMParser();
 
-                // 1. Locate OPF path from META-INF/container.xml
                 let opfPath = '';
                 const containerEntry = findZipEntry(zip, 'META-INF/container.xml');
                 if (containerEntry) {
@@ -1341,29 +1386,24 @@
                         const opfDoc = parser.parseFromString(opfXml, 'application/xml');
                         const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
 
-                        // Extract Title (namespace-agnostic)
                         const allMetaNodes = Array.from(opfDoc.getElementsByTagName('*'));
                         const titleNode = allMetaNodes.find(el => el.localName === 'title' && el.textContent.trim());
                         if (titleNode) title = titleNode.textContent.trim();
 
-                        // Extract Author(s) from dc:creator
                         const creatorNodes = allMetaNodes.filter(el => el.localName === 'creator' && el.textContent.trim());
                         if (creatorNodes.length > 0) {
                             const names = [...new Set(creatorNodes.map(el => el.textContent.trim()))];
                             author = names.join('、');
                         }
 
-                        // Locate Cover Image in manifest
                         const manifestItems = allMetaNodes.filter(el => el.localName === 'item' && el.getAttribute('href'));
                         let coverHref = null;
 
-                        // Strategy A: EPUB 3 properties="cover-image"
                         const epub3Cover = manifestItems.find(item =>
                             (item.getAttribute('properties') || '').split(/\s+/).includes('cover-image')
                         );
                         if (epub3Cover) coverHref = epub3Cover.getAttribute('href');
 
-                        // Strategy B: EPUB 2 <meta name="cover" content="id"/>
                         if (!coverHref) {
                             const coverMeta = allMetaNodes.find(el =>
                                 el.localName === 'meta' && (el.getAttribute('name') || '').toLowerCase() === 'cover'
@@ -1380,7 +1420,6 @@
                             }
                         }
 
-                        // Strategy C: Any image item whose id or href contains "cover"
                         if (!coverHref) {
                             const imgItems = manifestItems.filter(item =>
                                 (item.getAttribute('media-type') || '').toLowerCase().startsWith('image/')
@@ -1476,6 +1515,7 @@
 
                     const bookId = `book_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
                     await dbManager.saveBookFile(bookId, file);
+                    STATE.cachedBookIds.add(bookId);
                     if (meta.cover) {
                         await dbManager.saveCover(bookId, meta.cover);
                     }
@@ -1526,45 +1566,95 @@
             const book = STATE.books.find(b => b.id === bookId);
             if (!book) return;
 
-            let blob = await dbManager.getBookFile(bookId);
+            const openToken = ++STATE.readerOpenToken;
 
-            // If not cached locally, download from Google Drive (and try to save offline)
-            if (!blob && book.driveFileId) {
+            // SYNCHRONOUSLY check if we need Google Drive auth BEFORE any `await`,
+            // so Safari / iPadOS does not block the Google OAuth popup!
+            const isCachedLocally = STATE.cachedBookIds.has(bookId);
+            let preAuthPromise = null;
+
+            if (!isCachedLocally) {
+                if (!book.driveFileId) {
+                    showToast('本地找不到此書的快取檔案，請重新匯入。', 'error');
+                    return;
+                }
                 if (STATE.isOffline) {
                     showToast('目前處於離線模式，此書尚未下載至本機快取。', 'warning');
                     return;
                 }
-                try {
-                    STATE.currentBook = book;
-                    document.getElementById('bookshelfView').classList.add('hidden');
-                    document.getElementById('readerView').classList.remove('hidden');
-                    document.getElementById('btnLibraryBack').classList.remove('hidden');
-                    document.getElementById('readerBookTitle').textContent = book.title || '未命名書籍';
-                    document.getElementById('readerSubTitle').textContent = '正在從 Google Drive 下載...';
-                    setReaderLoading(true, '正在從 Google Drive 下載電子書...');
+                if (!hasValidGoogleToken()) {
+                    preAuthPromise = requestGoogleAccessToken(false);
+                }
+            }
 
+            // Show reader view immediately with loading indicator
+            STATE.currentBook = book;
+            document.getElementById('bookshelfView').classList.add('hidden');
+            document.getElementById('readerView').classList.remove('hidden');
+            document.getElementById('btnLibraryBack').classList.remove('hidden');
+            document.getElementById('readerBookTitle').textContent = book.title || '未命名書籍';
+            document.getElementById('readerSubTitle').textContent = book.author || '';
+            setReaderLoading(true, isCachedLocally ? '正在讀取離線書檔...' : '正在從 Google Drive 下載電子書...');
+
+            let blob = null;
+            if (isCachedLocally) {
+                try {
+                    blob = await dbManager.getBookFile(bookId);
+                } catch (e) {
+                    console.warn('IndexedDB read error:', e);
+                }
+                if (openToken !== STATE.readerOpenToken) return;
+
+                if (!blob) {
+                    // Cache was evicted by browser; reconcile status and notify clearly
+                    STATE.cachedBookIds.delete(bookId);
+                    book.isOffline = false;
+                    saveBooksMetadata();
+                    if (book.driveFileId && !STATE.isOffline && hasValidGoogleToken()) {
+                        setReaderLoading(true, '快取已失效，正在從 Google Drive 重新下載...');
+                    } else {
+                        setReaderLoading(false);
+                        closeReaderView();
+                        showToast(
+                            book.driveFileId
+                                ? '此書的離線快取已被瀏覽器清除，請再點擊一次以從雲端重新下載。'
+                                : '本地找不到此書的檔案，請重新匯入。',
+                            'warning'
+                        );
+                        return;
+                    }
+                }
+            }
+
+            if (!blob && book.driveFileId) {
+                try {
+                    if (preAuthPromise) {
+                        setReaderLoading(true, '請在彈出視窗完成 Google 帳號授權...');
+                        await preAuthPromise;
+                        if (openToken !== STATE.readerOpenToken) return;
+                    }
+                    setReaderLoading(true, '正在從 Google Drive 下載電子書...');
                     blob = await downloadCloudBook(book, { saveOffline: true });
                 } catch (err) {
+                    if (openToken !== STATE.readerOpenToken) return;
                     console.error('Cloud download failed:', err);
                     setReaderLoading(false);
                     closeReaderView();
-                    showToast('從 Google Drive 下載失敗：' + err.message, 'error');
+                    showToast('無法開啟雲端書籍：' + err.message, 'error');
                     return;
                 }
             }
 
+            if (openToken !== STATE.readerOpenToken) return;
+
             if (!blob) {
-                showToast('本地找不到此書的檔案，請重新匯入或點擊「雲端同步」。', 'error');
+                setReaderLoading(false);
+                closeReaderView();
+                showToast('找不到電子書檔案，請重新匯入或同步。', 'error');
                 return;
             }
 
-            STATE.currentBook = book;
             STATE.epubBlobCache = book.format === 'epub' ? blob : null;
-
-            document.getElementById('bookshelfView').classList.add('hidden');
-            document.getElementById('readerView').classList.remove('hidden');
-            document.getElementById('btnLibraryBack').classList.remove('hidden');
-
             document.getElementById('readerBookTitle').textContent = book.title || '未命名書籍';
             document.getElementById('readerSubTitle').textContent = book.author || '';
             document.getElementById('progressSlider').value = Math.round(book.progress || 0);
@@ -1589,10 +1679,13 @@
             } else {
                 await loadPdfReader(blob);
             }
-            setReaderLoading(false);
+            if (openToken === STATE.readerOpenToken) {
+                setReaderLoading(false);
+            }
         }
 
         function closeReaderView() {
+            STATE.readerOpenToken++;
             STATE.epubSessionId++;
             STATE.pdfRenderTaskToken++;
             cleanupEpubInstance();
@@ -1600,6 +1693,7 @@
             STATE.currentBook = null;
             STATE.epubBlobCache = null;
 
+            setReaderLoading(false);
             document.getElementById('readerView').classList.add('hidden');
             document.getElementById('bookshelfView').classList.remove('hidden');
             document.getElementById('btnLibraryBack').classList.add('hidden');
@@ -2287,9 +2381,10 @@
             }
         }
 
+        // Includes error_callback + 60s timeout guard so popup close/block NEVER hangs forever
         function requestGoogleAccessToken(forcePrompt = false) {
             return new Promise((resolve, reject) => {
-                if (!forcePrompt && STATE.googleAccessToken && Date.now() < STATE.googleTokenExpiry - 60000) {
+                if (!forcePrompt && hasValidGoogleToken()) {
                     resolve(STATE.googleAccessToken);
                     return;
                 }
@@ -2302,23 +2397,46 @@
                     return;
                 }
 
+                let settled = false;
+                const finish = (fn, val) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    fn(val);
+                };
+
+                const timer = setTimeout(() => {
+                    finish(reject, new Error('Google 授權逾時，請先點擊右上角「雲端同步」登入後再開啟書籍'));
+                }, 60000);
+
                 try {
                     const tokenClient = google.accounts.oauth2.initTokenClient({
                         client_id: STATE.cloudSettings.clientId,
                         scope: 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file',
                         callback: (resp) => {
                             if (resp.error) {
-                                reject(new Error(resp.error_description || resp.error));
+                                finish(reject, new Error(resp.error_description || resp.error));
                                 return;
                             }
                             STATE.googleAccessToken = resp.access_token;
                             STATE.googleTokenExpiry = Date.now() + ((Number(resp.expires_in) || 3500) * 1000);
-                            resolve(resp.access_token);
+                            finish(resolve, resp.access_token);
+                        },
+                        error_callback: (err) => {
+                            let msg = 'Google 登入授權失敗';
+                            if (err && err.type === 'popup_closed') {
+                                msg = '已取消 Google 登入授權';
+                            } else if (err && err.type === 'popup_failed_to_open') {
+                                msg = '登入視窗被瀏覽器封鎖，請允許彈出視窗或先點右上角「雲端同步」登入';
+                            } else if (err && err.message) {
+                                msg = err.message;
+                            }
+                            finish(reject, new Error(msg));
                         }
                     });
                     tokenClient.requestAccessToken({ prompt: forcePrompt ? 'consent' : '' });
                 } catch (err) {
-                    reject(err);
+                    finish(reject, err);
                 }
             });
         }
@@ -2471,7 +2589,6 @@
             }
         }
 
-        // saveOffline = true when user opens a book; saveOffline = false during background cover scan (saves iPad storage!)
         async function downloadCloudBook(book, { saveOffline = true } = {}) {
             const taskKey = `${book.id}_${saveOffline ? 'save' : 'meta'}`;
             if (inFlightDownloads.has(taskKey)) {
@@ -2493,19 +2610,21 @@
                 if (saveOffline && !alreadyCached) {
                     try {
                         await dbManager.saveBookFile(book.id, blob);
+                        STATE.cachedBookIds.add(book.id);
                         book.isOffline = true;
                     } catch (err) {
                         console.warn('IndexedDB quota exceeded, streaming in-memory instead:', err);
+                        STATE.cachedBookIds.delete(book.id);
                         book.isOffline = false;
                         showToast('裝置快取空間不足，本次以線上串流開啟（可至設定清理離線書檔）', 'warning');
                     }
                 } else if (alreadyCached) {
+                    STATE.cachedBookIds.add(book.id);
                     book.isOffline = true;
                 }
 
                 book.fileSize = blob.size || book.fileSize;
 
-                // Extract real cover, author & title
                 const needsMeta = !book.cover || !book.author || book.author === 'Google Drive' || book.author === '未知作者';
                 if (needsMeta) {
                     const meta = book.format === 'epub'
@@ -2540,7 +2659,6 @@
             }
         }
 
-        // Background worker: fetches ONLY covers & authors without hoarding full book blobs on iPad
         async function enrichCloudBooksMetadata(folderId) {
             if (STATE.isEnrichingMetadata || STATE.isOffline) return;
 
@@ -2566,7 +2684,6 @@
             };
             updateProgressLabel();
 
-            // Single-threaded on iPad/mobile to keep RAM usage low; 2 workers on desktop
             const isMobileOrTablet = /iPad|iPhone|iPod|Android|Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
             const concurrency = isMobileOrTablet ? 1 : 2;
 
@@ -2635,8 +2752,9 @@
                         existing.fileName = file.name;
                         existing.fileSize = Number(file.size) || existing.fileSize || 0;
                     } else {
+                        const newId = `gdrive_${file.id}`;
                         STATE.books.unshift({
-                            id: `gdrive_${file.id}`,
+                            id: newId,
                             driveFileId: file.id,
                             fileName: file.name,
                             title: cleanTitle,
@@ -2648,7 +2766,7 @@
                             cfi: null,
                             pdfPage: 1,
                             isFavorite: false,
-                            isOffline: false,
+                            isOffline: STATE.cachedBookIds.has(newId),
                             fileSize: Number(file.size) || 0,
                             updatedAt: file.modifiedTime ? Date.parse(file.modifiedTime) : Date.now()
                         });
@@ -2668,12 +2786,11 @@
                         ? '同步完成，但指定的資料夾內沒有找到 .epub 或 .pdf 檔案。'
                         : '同步完成，但雲端硬碟中沒有找到 .epub 或 .pdf 檔案。', 'warning');
                 } else {
-                    showToast(`同步完成！共找到 ${driveFiles.length} 本書（新增 ${addedCount} 本），背景載入封面中...`, 'success');
+                    showToast(`同步完成！共找到 ${driveFiles.length} 本書（新增 ${addedCount} 本）`, 'success');
                 }
 
                 setSyncButtonState(false);
 
-                // Kick off low-storage background cover & author extraction
                 enrichCloudBooksMetadata(folderId);
             } catch (err) {
                 console.error('Google Drive sync failed:', err);
@@ -2685,7 +2802,7 @@
         async function updateStorageUsageLabel() {
             const el = document.getElementById('storageUsageText');
             if (!el) return;
-            const offlineCount = STATE.books.filter(b => b.isOffline).length;
+            const offlineCount = STATE.cachedBookIds.size;
             if (navigator.storage && navigator.storage.estimate) {
                 try {
                     const est = await navigator.storage.estimate();
@@ -2730,7 +2847,7 @@
             }
 
             loadLocalState();
-            await hydrateAndMigrateCovers();
+            await reconcileStorageAndCovers();
             applyTheme(STATE.currentTheme);
             updateOfflineBadge();
             renderCategoryPills();
@@ -2740,6 +2857,7 @@
             window.addEventListener('offline', updateOfflineBadge);
 
             document.getElementById('btnLibraryBack').addEventListener('click', closeReaderView);
+            document.getElementById('btnCancelReaderLoading').addEventListener('click', closeReaderView);
             document.getElementById('btnDriveSync').addEventListener('click', triggerCloudSync);
             document.getElementById('btnOpenSettings').addEventListener('click', openSettingsModal);
 
@@ -2800,7 +2918,6 @@
                 showToast('設定已儲存', 'success');
             });
 
-            // Clear ONLY offline downloaded book blobs (keeps bookshelf, covers, categories & progress!)
             document.getElementById('btnClearOfflineFilesOnly').addEventListener('click', async () => {
                 const ok = await showConfirm(
                     '將清除本機已下載的電子書檔案以釋放空間，但會保留書單、封面、分類與閱讀進度。（本地手動匯入且無雲端備份的書將需重新匯入）',
@@ -2810,6 +2927,7 @@
                 );
                 if (!ok) return;
                 await dbManager.clearBookFilesOnly();
+                STATE.cachedBookIds.clear();
                 STATE.books.forEach(b => { b.isOffline = false; });
                 saveBooksMetadata();
                 renderCategoryPills();
@@ -2822,6 +2940,7 @@
                 const ok = await showConfirm('確定要清除所有本地書籍快取、封面與書架紀錄嗎？此動作無法復原。', '清空所有本地資料');
                 if (!ok) return;
                 await dbManager.clearAll();
+                STATE.cachedBookIds.clear();
                 STATE.books = [];
                 saveBooksMetadata();
                 renderCategoryPills();
